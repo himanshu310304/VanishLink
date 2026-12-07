@@ -8,7 +8,7 @@ import { useFetch } from '../../hooks/useFetch';
 import { useSocket } from '../../context/SocketContext';
 
 const AdminDashboard = () => {
-  const { data, loading, error } = useFetch('/admin/overview');
+  const { data, loading, error, refetch } = useFetch('/admin/overview');
   const socket = useSocket();
 
   const [liveClicks, setLiveClicks] = useState(0);
@@ -21,15 +21,22 @@ const AdminDashboard = () => {
   }, [data]);
 
   useEffect(() => {
-    if (!socket) return;
-    
+    if (!socket) return undefined;
+
     const handleNewClick = () => {
-      setLiveClicks(prev => prev + 1);
+      setLiveClicks((prev) => prev + 1);
+    };
+    const handleReconnect = () => {
+      refetch();
     };
 
     socket.on('admin_new_click', handleNewClick);
-    return () => socket.off('admin_new_click', handleNewClick);
-  }, [socket]);
+    socket.on('connect', handleReconnect);
+    return () => {
+      socket.off('admin_new_click', handleNewClick);
+      socket.off('connect', handleReconnect);
+    };
+  }, [socket, refetch]);
 
   const totalLinks = data?.totalLinks ?? 0;
   const totalClicks = liveClicks;
@@ -54,7 +61,7 @@ const AdminDashboard = () => {
             <span className="text-emerald-300 font-medium">Live</span>
           </div>
         )}
-        <div className="absolute -top-4 -right-4 w-32 h-32 bg-purple-500/10 rounded-full blur-3xl"></div>
+        <div className="pointer-events-none absolute -top-4 -right-4 w-32 h-32 bg-purple-500/10 rounded-full blur-3xl"></div>
       </div>
 
       {error && (

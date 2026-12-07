@@ -1,10 +1,11 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useState, useCallback } from 'react';
 import { useSocket } from '../../context/SocketContext';
 import { useNavigate } from 'react-router-dom';
 import toast from 'react-hot-toast';
 import { Button } from '../../components/ui/Button';
 import { CreateLinkForm } from '../../components/links/CreateLinkForm';
 import { APP_BASE_URL } from '../../config/appUrl'; // 🔥 use app base url
+import { isLinkActiveClient } from '../../utils/linkLifecycle';
 import api from '../../services/api';
 import { Zap, Link as LinkIcon, Gauge, CheckCircle } from 'lucide-react';
 
@@ -38,47 +39,52 @@ const DashboardHome = () => {
     }
   };
 
-  // load link stats for overview
-  useEffect(() => {
-    const loadStats = async () => {
-      try {
-        setStats((s) => ({ ...s, loading: true }));
-        const res = await api.get('/links');
-        const links = Array.isArray(res.data) ? res.data : [];
+  const loadStats = useCallback(async () => {
+    try {
+      setStats((s) => ({ ...s, loading: true }));
+      const res = await api.get('/links');
+      const links = Array.isArray(res.data) ? res.data : [];
 
-        const total = links.length;
-        const active = links.filter((l) => l.status !== 'expired').length;
-        const clicks = links.reduce((sum, l) => sum + (l.clicks || 0), 0);
+      const now = new Date();
+      const total = links.length;
+      const active = links.filter((l) => isLinkActiveClient(l, now)).length;
+      const clicks = links.reduce((sum, l) => sum + (l.clicks || 0), 0);
 
-        setStats({ total, active, clicks, loading: false });
-      } catch {
-        console.error('Failed to load stats');
-        setStats({ total: 0, active: 0, clicks: 0, loading: false });
-      }
-    };
-
-    loadStats();
+      setStats({ total, active, clicks, loading: false });
+    } catch {
+      console.error('Failed to load stats');
+      setStats({ total: 0, active: 0, clicks: 0, loading: false });
+    }
   }, []);
+
+  useEffect(() => {
+    // eslint-disable-next-line react-hooks/set-state-in-effect
+    loadStats();
+  }, [loadStats]);
 
   const socket = useSocket();
 
   useEffect(() => {
-    if (!socket) return;
-    
+    if (!socket) return undefined;
+
     const handleNewClick = () => {
-      setStats(prev => ({ ...prev, clicks: prev.clicks + 1 }));
+      setStats((prev) => ({ ...prev, clicks: prev.clicks + 1 }));
     };
 
     socket.on('user_new_click', handleNewClick);
-    return () => socket.off('user_new_click', handleNewClick);
-  }, [socket]);
+    socket.on('connect', loadStats);
+    return () => {
+      socket.off('user_new_click', handleNewClick);
+      socket.off('connect', loadStats);
+    };
+  }, [socket, loadStats]);
 
   return (
     <div className="h-full w-full space-y-8">
       <div className="relative">
         <h1 className="text-4xl font-bold text-slate-900 dark:text-white mb-2">Dashboard</h1>
         <p className="text-lg text-slate-700 dark:text-slate-300">Create and manage your vanishlink links</p>
-        <div className="absolute -top-4 -right-4 w-32 h-32 bg-emerald-500/10 rounded-full blur-3xl"></div>
+        <div className="pointer-events-none absolute -top-4 -right-4 w-32 h-32 bg-emerald-500/10 rounded-full blur-3xl"></div>
       </div>
 
       {/* Link Creator */}

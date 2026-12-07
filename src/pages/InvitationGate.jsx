@@ -2,53 +2,45 @@ import React, { useState, useEffect, useRef } from 'react';
 import { useParams } from 'react-router-dom';
 import api from '../services/api';
 
+function getOrCreateClientFingerprint() {
+  const storageKey = 'vanishlink_device_fp';
+  let fp = localStorage.getItem(storageKey);
+  if (!fp) {
+    if (window.crypto?.getRandomValues) {
+      const bytes = new Uint8Array(16);
+      window.crypto.getRandomValues(bytes);
+      fp = Array.from(bytes, (b) => b.toString(16).padStart(2, '0')).join('');
+    } else {
+      fp = `fp-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
+    }
+    localStorage.setItem(storageKey, fp);
+  }
+  return fp;
+}
+
 const InvitationGate = () => {
   const { token } = useParams();
   const [invitation, setInvitation] = useState(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState(null);
-  
-  // Verification State
+
   const [otp, setOtp] = useState('');
   const [password, setPassword] = useState('');
   const [verifying, setVerifying] = useState(false);
   const [otpSent, setOtpSent] = useState(false);
   const [sendingOtp, setSendingOtp] = useState(false);
-  
-  // Access State
+
   const [targetUrl, setTargetUrl] = useState(null);
-  
-  // StrictMode double-fire protection
   const otpRequested = useRef(false);
 
-  useEffect(() => {
-    fetchInvitation();
-  }, [token]);
-
-  const fetchInvitation = async () => {
-    try {
-      const res = await api.get(`/invitations/${token}`);
-      const invData = res.data;
-      setInvitation(invData);
-      
-      setLoading(false);
-      // Automatically send the OTP so the user doesn't have to click a button
-      const methods = invData.link?.allowedVerificationMethods || [];
-      if (methods.includes('email_otp') && !otpRequested.current) {
-        otpRequested.current = true;
-        handleRequestOtp();
-      }
-    } catch (err) {
-      setError(err.response?.data?.message || 'Invalid or expired invitation.');
-      setLoading(false);
-    }
-  };
+  const deviceFp = getOrCreateClientFingerprint();
+  const deviceHeaders = { 'x-device-fingerprint': deviceFp };
 
   const handleRequestOtp = async () => {
     setSendingOtp(true);
     setError(null);
     try {
-      await api.post(`/zero-trust/request-otp`, { token });
+      await api.post('/zero-trust/request-otp', { token }, { headers: deviceHeaders });
       setOtpSent(true);
     } catch (err) {
       setError(err.response?.data?.message || 'Failed to send OTP.');
@@ -57,34 +49,72 @@ const InvitationGate = () => {
     }
   };
 
+  useEffect(() => {
+    let isMounted = true;
+
+    const fetchInvitation = async () => {
+      try {
+        const res = await api.get(`/zero-trust/invitation/${encodeURIComponent(token)}`);
+        if (!isMounted) return;
+
+        const invData = res.data;
+        setInvitation(invData);
+        setLoading(false);
+
+        const methods = invData.link?.allowedVerificationMethods || [];
+        if (methods.includes('email_otp') && !otpRequested.current) {
+          otpRequested.current = true;
+          handleRequestOtp();
+        }
+      } catch (err) {
+        if (!isMounted) return;
+        setError(err.response?.data?.message || 'Invalid or expired invitation.');
+        setLoading(false);
+      }
+    };
+
+    fetchInvitation();
+    return () => {
+      isMounted = false;
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [token]);
+
+  const attemptAccess = async () => {
+    try {
+      const res = await api.get(`/zero-trust/access/${encodeURIComponent(token)}`, {
+        headers: deviceHeaders,
+        withCredentials: true,
+      });
+      setTargetUrl(res.data.targetUrl);
+    } catch (err) {
+      setError(err.response?.data?.message || 'Access Denied. Security anomaly detected.');
+    } finally {
+      setLoading(false);
+      setVerifying(false);
+    }
+  };
+
   const handleVerify = async (e) => {
     e.preventDefault();
     setVerifying(true);
     setError(null);
     try {
-      // 1. Verify Identity
-      await api.post(`/zero-trust/verify`, { token, otp, password });
-      
-      // 2. Register Device
-      await api.post(`/zero-trust/register-device`, { token });
-      
-      // Verification successful, device registered. Now access.
-      attemptAccess();
+      await api.post(
+        '/zero-trust/verify',
+        { token, otp, password },
+        { headers: deviceHeaders, withCredentials: true }
+      );
+
+      await api.post(
+        '/zero-trust/register-device',
+        { token, deviceFingerprint: deviceFp },
+        { headers: deviceHeaders, withCredentials: true }
+      );
+
+      await attemptAccess();
     } catch (err) {
       setError(err.response?.data?.message || 'Verification failed.');
-      setVerifying(false);
-    }
-  };
-
-  const attemptAccess = async () => {
-    try {
-      const res = await api.get(`/zero-trust/access/${token}`);
-      setTargetUrl(res.data.targetUrl);
-      // We could redirect automatically, but showing a button is safer for user experience
-    } catch (err) {
-      setError(err.response?.data?.message || 'Access Denied. Security anomaly detected.');
-    } finally {
-      setLoading(false);
       setVerifying(false);
     }
   };
@@ -97,12 +127,14 @@ const InvitationGate = () => {
     );
   }
 
-  if (error && !targetUrl) {
+  if (error && !invitation && !targetUrl) {
     return (
       <div className="min-h-screen flex items-center justify-center bg-gray-50 dark:bg-gray-900">
         <div className="max-w-md w-full bg-white dark:bg-gray-800 rounded-lg shadow-xl p-8 text-center border-t-4 border-red-500">
           <h2 className="text-2xl font-bold text-gray-900 dark:text-white mb-4">Access Denied</h2>
-          <p className="text-red-500 dark:text-red-400 mb-6">{error}</p>
+          <p className="text-red-500 dark:text-red-400 mb-6" role="alert">
+            {error}
+          </p>
         </div>
       </div>
     );
@@ -133,14 +165,22 @@ const InvitationGate = () => {
         <div className="mb-8 text-center">
           <h2 className="text-2xl font-bold text-gray-900 dark:text-white mb-2">Secure Invitation</h2>
           <p className="text-gray-500 dark:text-gray-400">
-            You have been invited to view <span className="font-semibold text-gray-700 dark:text-gray-300">{invitation?.link?.title || 'a secure link'}</span>.
+            You have been invited to view{' '}
+            <span className="font-semibold text-gray-700 dark:text-gray-300">
+              {invitation?.link?.title || 'a secure link'}
+            </span>
+            .
           </p>
           <p className="text-sm text-gray-500 mt-2">
             This invitation is exclusively for <strong>{invitation?.email}</strong>.
           </p>
         </div>
 
-        {error && <div className="mb-4 bg-red-100 text-red-700 p-3 rounded text-sm text-center">{error}</div>}
+        {error && (
+          <div className="mb-4 bg-red-100 text-red-700 p-3 rounded text-sm text-center" role="alert">
+            {error}
+          </div>
+        )}
 
         <form onSubmit={handleVerify} className="space-y-6">
           {allowedMethods.includes('email_otp') && (
@@ -166,7 +206,11 @@ const InvitationGate = () => {
                 onChange={(e) => setOtp(e.target.value)}
                 required={!allowedMethods.includes('password')}
               />
-              {otpSent && <p className="text-xs text-green-600 mt-1">OTP sent! Check your email (or server console).</p>}
+              {otpSent && (
+                <p className="text-xs text-green-600 mt-1">
+                  OTP sent! Check your email for the 6-digit verification code.
+                </p>
+              )}
             </div>
           )}
 
@@ -194,7 +238,7 @@ const InvitationGate = () => {
             {verifying ? 'Verifying & Registering Device...' : 'Verify Identity'}
           </button>
         </form>
-        
+
         <div className="mt-6 text-xs text-center text-gray-400 dark:text-gray-500">
           Zero-Trust Security Enabled. This device will be registered upon successful verification.
         </div>

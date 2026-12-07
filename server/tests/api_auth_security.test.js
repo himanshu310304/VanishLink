@@ -2,19 +2,20 @@
 const request = require('supertest');
 const mongoose = require('mongoose');
 const jwt = require('jsonwebtoken');
-const bcrypt = require('bcryptjs');
 
 const MONGO_URI = process.env.MONGO_URI || 'mongodb://127.0.0.1:27017/vanishlink_test';
-const JWT_SECRET = process.env.JWT_SECRET || 'VanishLink2025SecureKey!@$%^&*()_.+';
 
 let app;
 let User;
 let Link;
 let OTP;
+let OAuthCode;
+let signToken;
+let getConfig;
+let hashOtp;
 
 let regularUser;
 let regularUserToken;
-let otherUser;
 let otherUserToken;
 let adminUser;
 let adminUserToken;
@@ -32,50 +33,39 @@ beforeAll(async () => {
   User = require('../models/User');
   Link = require('../models/Link');
   OTP = require('../models/OTP');
+  OAuthCode = require('../models/OAuthCode');
+  ({ signToken } = require('../routes/authRoutes'));
+  ({ getConfig } = require('../config/env'));
+  ({ hashOtp } = require('../utils/otpHelper'));
 
-  // Clean test users
-  await User.deleteMany({ email: { $in: ['user1@test.com', 'user2@test.com', 'admin@test.com', 'registered@test.com'] } });
+  await User.deleteMany({
+    email: { $in: ['user1@test.com', 'user2@test.com', 'admin@test.com'] },
+  });
 
-  // Create test regular user
-  const hashedPassword = await bcrypt.hash('CorrectPass123', 10);
   regularUser = await User.create({
     name: 'Regular User One',
     email: 'user1@test.com',
-    password: hashedPassword,
+    password: 'CorrectPass123',
     role: 'user',
   });
 
-  otherUser = await User.create({
+  const otherUser = await User.create({
     name: 'Regular User Two',
     email: 'user2@test.com',
-    password: hashedPassword,
+    password: 'CorrectPass123',
     role: 'user',
   });
 
   adminUser = await User.create({
     name: 'Admin Boss',
     email: 'admin@test.com',
-    password: hashedPassword,
+    password: 'CorrectPass123',
     role: 'admin',
   });
 
-  regularUserToken = jwt.sign(
-    { sub: regularUser._id.toString(), email: regularUser.email, role: 'user' },
-    JWT_SECRET,
-    { expiresIn: '1h' }
-  );
-
-  otherUserToken = jwt.sign(
-    { sub: otherUser._id.toString(), email: otherUser.email, role: 'user' },
-    JWT_SECRET,
-    { expiresIn: '1h' }
-  );
-
-  adminUserToken = jwt.sign(
-    { sub: adminUser._id.toString(), email: adminUser.email, role: 'admin' },
-    JWT_SECRET,
-    { expiresIn: '1h' }
-  );
+  regularUserToken = signToken(regularUser);
+  otherUserToken = signToken(otherUser);
+  adminUserToken = signToken(adminUser);
 });
 
 afterAll(async () => {
@@ -85,7 +75,6 @@ afterAll(async () => {
 });
 
 describe('Phase 3 - Authentication, Authorization, RBAC & Security Tests', () => {
-  // ---- JWT TESTS ----
   describe('JWT Verification', () => {
     test('Request with missing Authorization header returns 401 Missing token', async () => {
       const res = await request(app).get('/api/auth/me');
@@ -102,9 +91,15 @@ describe('Phase 3 - Authentication, Authorization, RBAC & Security Tests', () =>
     });
 
     test('Request with expired JWT returns 401 Invalid token', async () => {
+      const { jwtSecret } = getConfig();
       const expiredToken = jwt.sign(
-        { sub: regularUser._id.toString(), email: regularUser.email, role: 'user' },
-        JWT_SECRET,
+        {
+          sub: regularUser._id.toString(),
+          email: regularUser.email,
+          role: 'user',
+          tokenVersion: regularUser.tokenVersion,
+        },
+        jwtSecret,
         { expiresIn: '-1s' }
       );
 
@@ -123,9 +118,30 @@ describe('Phase 3 - Authentication, Authorization, RBAC & Security Tests', () =>
       expect(res.body.user.email).toBe('user1@test.com');
       expect(res.body.user.role).toBe('user');
     });
+
+    test('POST /api/auth/logout bumps tokenVersion and invalidates prior JWT', async () => {
+      const tempUser = await User.create({
+        name: 'Logout Tester',
+        email: `logout-${Date.now()}@test.com`,
+        password: 'CorrectPass123',
+        role: 'user',
+      });
+      const token = signToken(tempUser);
+
+      const logoutRes = await request(app)
+        .post('/api/auth/logout')
+        .set('Authorization', `Bearer ${token}`);
+      expect(logoutRes.status).toBe(200);
+
+      const meAfter = await request(app)
+        .get('/api/auth/me')
+        .set('Authorization', `Bearer ${token}`);
+      expect(meAfter.status).toBe(401);
+
+      await User.deleteOne({ _id: tempUser._id });
+    });
   });
 
-  // ---- LOGIN TESTS ----
   describe('Login Validation', () => {
     test('Login with nonexistent email returns 401', async () => {
       const res = await request(app)
@@ -158,11 +174,19 @@ describe('Phase 3 - Authentication, Authorization, RBAC & Security Tests', () =>
       expect(res.body).toHaveProperty('token');
       expect(res.body.user.email).toBe('user1@test.com');
     });
+
+    test('Forgot password returns uniform 200 without leaking account existence', async () => {
+      const resUnknown = await request(app)
+        .post('/api/auth/forgot-password')
+        .send({ email: `nonexistent-${Date.now()}@test.com` });
+      expect(resUnknown.status).toBe(200);
+      expect(resUnknown.body.message).toMatch(/if an account.*exists/i);
+    });
   });
 
-  // ---- OTP REGISTRATION FLOW ----
-  describe('OTP Registration Flow', () => {
+  describe('OTP Registration Flow (Hashed OTP & Atomic Consume)', () => {
     let regEmail;
+    const knownCode = '482913';
 
     beforeAll(() => {
       regEmail = `newregister-${Date.now()}-${Math.random().toString(36).slice(2, 6)}@test.com`;
@@ -176,17 +200,16 @@ describe('Phase 3 - Authentication, Authorization, RBAC & Security Tests', () =>
       expect(res.body.message).toMatch(/at least 6 characters/i);
     });
 
-    test('Valid registration initiates OTP creation', async () => {
+    test('Valid registration initiates HMAC-hashed OTP storage (not plaintext)', async () => {
       const res = await request(app)
         .post('/api/auth/register/initiate')
         .send({ name: 'New User', email: regEmail, password: 'SecurePassword123' });
       expect(res.status).toBe(200);
       expect(res.body.message).toMatch(/registration code sent/i);
 
-      // Verify OTP stored in database
       const otpRecord = await OTP.findOne({ email: regEmail, purpose: 'register' });
       expect(otpRecord).not.toBeNull();
-      expect(otpRecord.code).toHaveLength(6);
+      expect(otpRecord.code).toHaveLength(64);
     });
 
     test('Verifying registration with incorrect OTP code returns 401', async () => {
@@ -197,24 +220,52 @@ describe('Phase 3 - Authentication, Authorization, RBAC & Security Tests', () =>
       expect(res.body.message).toMatch(/invalid or expired code/i);
     });
 
-    test('Verifying registration with correct OTP code completes registration', async () => {
-      const otpRecord = await OTP.findOne({ email: regEmail, purpose: 'register' });
-      const validCode = otpRecord.code;
+    test('Verifying registration with valid HMAC-matched OTP creates user once', async () => {
+      await OTP.findOneAndUpdate(
+        { email: regEmail, purpose: 'register' },
+        { $set: { code: hashOtp(regEmail, 'register', knownCode), attempts: 0 } }
+      );
 
       const res = await request(app)
         .post('/api/auth/register/verify')
-        .send({ email: regEmail, code: validCode });
+        .send({ email: regEmail, code: knownCode });
       expect(res.status).toBe(200);
       expect(res.body).toHaveProperty('token');
       expect(res.body.user.email).toBe(regEmail);
 
-      // Verify user created in DB
       const userInDb = await User.findOne({ email: regEmail });
       expect(userInDb).not.toBeNull();
+
+      // Replaying same OTP fails
+      const replay = await request(app)
+        .post('/api/auth/register/verify')
+        .send({ email: regEmail, code: knownCode });
+      expect(replay.status).toBe(401);
+    });
+
+    test('OAuth one-time code exchange works once and rejects replay', async () => {
+      const crypto = require('crypto');
+      const { sha256Hex } = require('../utils/otpHelper');
+      const rawCode = crypto.randomBytes(16).toString('hex');
+      await OAuthCode.create({
+        codeHash: sha256Hex(rawCode),
+        userId: regularUser._id,
+        expiresAt: new Date(Date.now() + 60000),
+      });
+
+      const res1 = await request(app)
+        .post('/api/auth/oauth/exchange')
+        .send({ code: rawCode });
+      expect(res1.status).toBe(200);
+      expect(res1.body).toHaveProperty('token');
+
+      const res2 = await request(app)
+        .post('/api/auth/oauth/exchange')
+        .send({ code: rawCode });
+      expect(res2.status).toBe(401);
     });
   });
 
-  // ---- RBAC (ROLE-BASED ACCESS CONTROL) ----
   describe('RBAC Access Enforcement', () => {
     test('Regular user attempting admin route (/api/admin/links) receives 403 Forbidden', async () => {
       const res = await request(app)
@@ -240,7 +291,6 @@ describe('Phase 3 - Authentication, Authorization, RBAC & Security Tests', () =>
     });
   });
 
-  // ---- BROKEN OBJECT LEVEL AUTHORIZATION (BOLA / IDOR) ----
   describe('Cross-User Resource Ownership (BOLA / IDOR Prevention)', () => {
     let linkOwnedByUser1;
 
@@ -250,6 +300,7 @@ describe('Phase 3 - Authentication, Authorization, RBAC & Security Tests', () =>
         slug: `user1-link-${Date.now()}`,
         targetUrl: 'https://example.com/user1-secret',
         ownerEmail: regularUser.email,
+        createdBy: regularUser._id,
         clicks: 0,
         visibility: 'private',
       });
@@ -264,7 +315,6 @@ describe('Phase 3 - Authentication, Authorization, RBAC & Security Tests', () =>
       expect(res.status).toBe(403);
       expect(res.body.message).toMatch(/permission to edit/i);
 
-      // Verify title was not changed
       const doc = await Link.findById(linkOwnedByUser1._id);
       expect(doc.title).toBe('User 1 Private Link');
     });
@@ -277,7 +327,6 @@ describe('Phase 3 - Authentication, Authorization, RBAC & Security Tests', () =>
       expect(res.status).toBe(403);
       expect(res.body.message).toMatch(/permission to delete/i);
 
-      // Verify link still exists
       const doc = await Link.findById(linkOwnedByUser1._id);
       expect(doc).not.toBeNull();
     });
@@ -292,8 +341,7 @@ describe('Phase 3 - Authentication, Authorization, RBAC & Security Tests', () =>
     });
   });
 
-  // ---- ZERO-TRUST DIRECT ACCESS ENFORCEMENT ----
-  describe('Zero-Trust / Recipient-Bound Link Protection', () => {
+  describe('Zero-Trust Direct Access Enforcement', () => {
     test('Direct access to recipient-bound link via /r/:slug is rejected with 403', async () => {
       const secureSlug = `zero-trust-${Date.now()}`;
       await Link.create({

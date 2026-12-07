@@ -16,21 +16,24 @@ import {
 import { cn } from '../../utils/cn';
 import { Navbar } from './Navbar';
 
-const SidebarItem = ({ icon: Icon, label, to, active, onClick }) => (
-  <Link
-    to={to}
-    onClick={onClick}
-    className={cn(
-      "flex items-center gap-3 px-3 py-2.5 rounded-lg text-sm font-medium transition-all duration-200 mb-1.5",
-      active 
-        ? "bg-emerald-500/15 text-emerald-400 border border-emerald-500/30 shadow-lg shadow-emerald-500/10" 
-        : "text-slate-600 dark:text-slate-400 hover:text-slate-800 dark:hover:text-slate-200 hover:bg-slate-100 dark:bg-slate-800/40 border border-transparent hover:border-slate-300 dark:border-slate-700/50"
-    )}
-  >
-    <Icon className="w-4 h-4 shrink-0" />
-    {label}
-  </Link>
-);
+const SidebarItem = ({ icon, label, to, active, onClick }) => {
+  const IconComp = icon;
+  return (
+    <Link
+      to={to}
+      onClick={onClick}
+      className={cn(
+        "flex items-center gap-3 px-3 py-2.5 rounded-lg text-sm font-medium transition-all duration-200 mb-1.5",
+        active
+          ? "bg-emerald-500/15 text-emerald-400 border border-emerald-500/30 shadow-lg shadow-emerald-500/10"
+          : "text-slate-600 dark:text-slate-400 hover:text-slate-800 dark:hover:text-slate-200 hover:bg-slate-100 dark:bg-slate-800/40 border border-transparent hover:border-slate-300 dark:border-slate-700/50"
+      )}
+    >
+      <IconComp className="w-4 h-4 shrink-0" />
+      {label}
+    </Link>
+  );
+};
 
 const DashboardLayout = () => {
   const { logout } = useAuth();
@@ -38,7 +41,7 @@ const DashboardLayout = () => {
   const [isMobileMenuOpen, setIsMobileMenuOpen] = useState(false);
 
   return (
-    <div className="min-h-screen bg-linear-to-br from-slate-950 via-slate-900 to-slate-950 flex text-slate-800 dark:text-slate-200 font-sans relative">
+    <div className="min-h-screen bg-linear-to-br from-slate-950 via-slate-900 to-slate-950 flex text-slate-800 dark:text-slate-200 font-sans relative overflow-x-hidden">
       {/* Ambient background effects */}
       <div className="fixed inset-0 overflow-hidden pointer-events-none">
         <div className="absolute top-0 -left-40 w-80 h-80 bg-emerald-500/10 rounded-full blur-3xl"></div>
@@ -54,8 +57,8 @@ const DashboardLayout = () => {
 
       {/* Sidebar */}
       <aside className={cn(
-        "fixed md:static inset-y-0 left-0 z-50 w-64 bg-white dark:bg-slate-900/90 backdrop-blur-xl border-r border-slate-300 dark:border-slate-700/50 shadow-2xl shadow-black/20 transition-transform duration-200 ease-in-out flex flex-col",
-        "md:translate-x-0 relative",
+        "fixed md:static inset-y-0 left-0 z-50 w-64 bg-white dark:bg-slate-900/90 backdrop-blur-xl border-r border-slate-300 dark:border-slate-700/50 shadow-2xl shadow-black/20 transition-transform duration-200 ease-in-out flex flex-col shrink-0",
+        "md:translate-x-0",
         isMobileMenuOpen ? "translate-x-0" : "-translate-x-full"
       )}>
         

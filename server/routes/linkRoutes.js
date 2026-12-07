@@ -2,59 +2,90 @@
 const express = require('express');
 const router = express.Router();
 const Link = require('../models/Link');
-const AdminUser = require('../models/AdminUser');
+const User = require('../models/User');
+const { authenticate } = require('../middleware/auth');
+const { validateQueryAllowlist } = require('../middleware/requestSanitizer');
 const { scoreSimilarity } = require('../utils/linkSimilarity');
 
 /**
- * GET /api/links/similar
+ * GET /api/links/similar (authenticated)
  *
  * Query:
  *   url / targetUrl / link   -> destination URL to compare against
  *   title?                   -> optional title from form
  *   metaDescription?         -> optional description from form
- *   ownerEmail?              -> current user email (so we don't show own links)
  */
-router.get('/similar', async (req, res) => {
+router.get('/similar', authenticate, async (req, res) => {
   try {
-    let { url, targetUrl, link, title, metaDescription, ownerEmail } =
-      req.query;
+    const queryCheck = validateQueryAllowlist(req.query, [
+      'url',
+      'targetUrl',
+      'link',
+      'title',
+      'metaDescription',
+      'ownerEmail',
+    ]);
+    if (!queryCheck.valid) {
+      return res.status(400).json({ message: queryCheck.message });
+    }
+    const { url, targetUrl, link, title, metaDescription } = req.query;
 
-    // accept multiple possible param names and don't hard-error
-    const finalUrl = (url || targetUrl || link || '').trim();
-
-    // if nothing valid, just say "no suggestions" instead of 400
+    const finalUrl = typeof (url || targetUrl || link) === 'string'
+      ? String(url || targetUrl || link).trim()
+      : '';
     if (!finalUrl) {
       return res.json([]);
     }
 
     const targetLink = {
       targetUrl: finalUrl,
-      title: title || '',
-      metaDescription: metaDescription || '',
+      title: typeof title === 'string' ? title.slice(0, 200) : '',
+      metaDescription: typeof metaDescription === 'string' ? metaDescription.slice(0, 400) : '',
     };
 
-    // only consider public, non-removed links as candidates
+    const now = new Date();
     const candidates = await Link.find({
-  moderationStatus: { $ne: 'removed' },
-  $or: [
-    { visibility: 'public' },              // new, explicitly public
-    { visibility: { $exists: false } },     // old docs without field → treat as public
-  ],
-})
-  .limit(500)
-  .lean();
+      status: 'active',
+      moderationStatus: { $ne: 'removed' },
+      isRecipientBound: { $ne: true },
+      password: null,
+      $and: [
+        {
+          $or: [
+            { visibility: 'public' },
+            { visibility: { $exists: false } },
+          ],
+        },
+        {
+          $or: [
+            { expiresAt: null },
+            { expiresAt: { $gt: now } },
+          ],
+        },
+        {
+          $or: [
+            { scheduleStart: null },
+            { scheduleStart: { $lte: now } },
+          ],
+        },
+      ],
+    })
+      .select('slug targetUrl title metaDescription visibility ownerEmail createdBy isOneTime maxClicks clicks')
+      .limit(500)
+      .lean();
 
     if (!candidates.length) {
       return res.json([]);
     }
 
-    // build map: ownerEmail -> allowLinkSuggestions
     const ownerEmails = [
       ...new Set(candidates.map((l) => l.ownerEmail).filter(Boolean)),
     ];
 
     const users = ownerEmails.length
-      ? await AdminUser.find({ email: { $in: ownerEmails } }).lean()
+      ? await User.find({ email: { $in: ownerEmails } })
+          .select('email privacy.allowLinkSuggestions')
+          .lean()
       : [];
 
     const allowMap = new Map();
@@ -63,19 +94,26 @@ router.get('/similar', async (req, res) => {
       const allow =
         typeof privacy.allowLinkSuggestions === 'boolean'
           ? privacy.allowLinkSuggestions
-          : true; // default: allowed
+          : true;
       allowMap.set(u.email, allow);
     }
 
+    const requesterEmail = String(req.user?.email || '').trim().toLowerCase();
+    const requesterId = req.user?.sub ? String(req.user.sub) : '';
+
     const filtered = candidates.filter((linkDoc) => {
-      // don't suggest your own links back to you
-      if (ownerEmail && linkDoc.ownerEmail === ownerEmail) return false;
-
-      // system / anonymous links are allowed
+      const limit = linkDoc.isOneTime ? 1 : (linkDoc.maxClicks || 0);
+      if (limit > 0 && (linkDoc.clicks || 0) >= limit) {
+        return false;
+      }
+      if (requesterEmail && linkDoc.ownerEmail === requesterEmail) {
+        return false;
+      }
+      if (requesterId && linkDoc.createdBy && String(linkDoc.createdBy) === requesterId) {
+        return false;
+      }
       if (!linkDoc.ownerEmail) return true;
-
-      const allow = allowMap.get(linkDoc.ownerEmail);
-      return allow !== false;
+      return allowMap.get(linkDoc.ownerEmail) !== false;
     });
 
     const scored = filtered
@@ -83,7 +121,7 @@ router.get('/similar', async (req, res) => {
         const { score, reasons } = scoreSimilarity(targetLink, linkDoc);
         return { linkDoc, score, reasons };
       })
-      .filter((item) => item.score >= 3) // ignore very weak matches
+      .filter((item) => item.score >= 3)
       .sort((a, b) => b.score - a.score)
       .slice(0, 5);
 
@@ -101,7 +139,7 @@ router.get('/similar', async (req, res) => {
     );
   } catch (err) {
     console.error('Error in GET /api/links/similar:', err);
-    res.status(500).json({ message: 'Internal server error' });
+    return res.status(500).json({ message: 'Internal server error' });
   }
 });
 

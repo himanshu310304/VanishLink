@@ -1,6 +1,6 @@
 // src/pages/Dashboard/Analytics.jsx
 import React from 'react';
-import { BarChart3, Globe, MousePointer2, Smartphone, TrendingUp } from 'lucide-react';
+import { BarChart3, Globe, MousePointer2, Smartphone } from 'lucide-react';
 import { StatsCard } from '../../components/analytics/StatsCard';
 import { ClickChart } from '../../components/analytics/ClickChart';
 import { GeoMap } from '../../components/analytics/GeoMap';
@@ -20,10 +20,6 @@ const Analytics = () => {
   const timeline = Array.isArray(data?.timeline) ? data.timeline : [];
   const geo      = Array.isArray(data?.geo) ? data.geo : [];
 
-  if (import.meta.env.DEV) {
-    console.log('Analytics data from API:', data);
-  }
-
   return (
     <div className="space-y-8">
       {/* Header */}
@@ -38,12 +34,20 @@ const Analytics = () => {
             <span className="text-emerald-300 font-medium">Live</span>
           </div>
         )}
-        <div className="absolute -top-4 -left-4 w-32 h-32 bg-emerald-500/10 rounded-full blur-3xl"></div>
+        <div className="pointer-events-none absolute -top-4 -left-4 w-32 h-32 bg-emerald-500/10 rounded-full blur-3xl"></div>
       </div>
 
       {error && (
-        <div className="p-4 rounded-lg bg-red-500/10 border border-red-500/20 text-sm text-red-400">
-          Failed to load analytics: {error.message || 'Unknown error'}
+        <div
+          className={`p-4 rounded-lg border text-sm ${
+            error.response?.status === 403
+              ? 'bg-amber-500/10 border-amber-500/30 text-amber-300'
+              : 'bg-red-500/10 border-red-500/20 text-red-400'
+          }`}
+        >
+          {error.response?.status === 403
+            ? error.response?.data?.message || 'Analytics tracking is disabled by administrator settings.'
+            : `Failed to load analytics: ${error.message || 'Unknown error'}`}
         </div>
       )}
 

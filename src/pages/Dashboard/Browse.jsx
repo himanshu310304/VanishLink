@@ -1,5 +1,5 @@
-import { useState, useEffect } from 'react';
-import { ExternalLink, Eye, Lock, Flame, Star, Search, Filter, TrendingUp, Clock, Flag } from 'lucide-react';
+import { useState, useEffect, useCallback } from 'react';
+import { ExternalLink, Eye, Lock, Flame, Star, Search, TrendingUp, Clock, Flag } from 'lucide-react';
 import { Card } from '../../components/ui/Card';
 import { Badge } from '../../components/ui/Badge';
 import { Button } from '../../components/ui/Button';
@@ -19,47 +19,36 @@ export default function Browse() {
   const [searchTerm, setSearchTerm] = useState('');
   const [sortBy, setSortBy] = useState('recent'); // recent, popular, trending
 
-  useEffect(() => {
-    fetchAllLinks();
-  }, []);
-
-  const fetchAllLinks = async () => {
+  const fetchAllLinks = useCallback(async () => {
     try {
       setLoading(true);
-      
-      // Fetch all public links
-      console.log('🔍 Fetching public links...');
-      const allResponse = await api.get('/links/public');
-      const allLinksData = allResponse.data;
-      
-      console.log('📦 Received links:', allLinksData.length);
-      console.log('📦 Sample link:', allLinksData[0]);
+      const [allResponse, myResponse] = await Promise.all([
+        api.get('/links/public'),
+        user ? api.get('/links').catch(() => ({ data: [] })) : Promise.resolve({ data: [] }),
+      ]);
+      const allLinksData = Array.isArray(allResponse.data) ? allResponse.data : [];
+      const myIds = new Set(
+        (Array.isArray(myResponse.data) ? myResponse.data : []).map((l) => l._id)
+      );
 
-      // Separate user's own links
       if (user) {
-        const userEmail = user.email;
-        console.log('👤 Current user email:', userEmail);
-        const mine = allLinksData.filter(link => link.ownerEmail === userEmail);
-        const others = allLinksData.filter(link => link.ownerEmail !== userEmail);
-        
-        console.log('✅ My links:', mine.length);
-        console.log('👥 Other links:', others.length);
-        
-        setMyLinks(mine);
-        setAllLinks(others);
+        setMyLinks(allLinksData.filter((link) => myIds.has(link._id)));
+        setAllLinks(allLinksData.filter((link) => !myIds.has(link._id)));
       } else {
-        console.log('⚠️ No user logged in');
         setAllLinks(allLinksData);
         setMyLinks([]);
       }
     } catch (error) {
-      console.error('❌ Failed to fetch links:', error);
-      console.error('Error details:', error.response?.data);
+      console.error('Failed to fetch links:', error);
       toast.error('Failed to load links: ' + (error.response?.data?.message || error.message));
     } finally {
       setLoading(false);
     }
-  };
+  }, [user]);
+
+  useEffect(() => {
+    fetchAllLinks();
+  }, [fetchAllLinks]);
 
   const handleCopyLink = (slug) => {
     const url = `${APP_BASE_URL}/${slug}`;
@@ -134,7 +123,7 @@ export default function Browse() {
 
               {/* Badges */}
               <div className="flex flex-wrap gap-2">
-                {link.password && (
+                {(link.hasPassword || link.password) && (
                   <Badge className="bg-green-500/20 text-green-400 text-xs">
                     <Lock className="w-3 h-3 mr-1" />
                     Password
@@ -158,9 +147,9 @@ export default function Browse() {
               </div>
 
               {/* Owner info */}
-              {link.ownerEmail && !isOwn && (
+              {link.creatorName && !isOwn && (
                 <p className="text-slate-500 text-xs mt-2">
-                  Shared by {link.ownerEmail}
+                  Shared by {link.creatorName}
                 </p>
               )}
 

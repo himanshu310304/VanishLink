@@ -9,7 +9,7 @@ const STOP_WORDS = new Set([
 function safeParseUrl(urlString) {
   try {
     return new URL(urlString);
-  } catch (e) {
+  } catch {
     return null;
   }
 }

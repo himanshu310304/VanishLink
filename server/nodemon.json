@@ -1,0 +1,11 @@
+{
+  "watch": ["."],
+  "ignore": [
+    "tests/**",
+    "coverage/**",
+    "scripts/**",
+    "*.test.js",
+    "node_modules/**"
+  ],
+  "ext": "js,json"
+}

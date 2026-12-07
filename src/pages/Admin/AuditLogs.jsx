@@ -7,21 +7,16 @@ import { Button } from '../../components/ui/Button';
 import { Filter, RefreshCw } from 'lucide-react';
 import toast from 'react-hot-toast';
 
-const ACTION_OPTIONS = [
-  { label: 'All Actions', value: '' },
-  { label: 'Create Link', value: 'CREATE_LINK' },
-  { label: 'Update Link', value: 'UPDATE_LINK' },
-  { label: 'Delete Link', value: 'DELETE_LINK' },
-  { label: 'Ban User', value: 'BAN_USER' },
-  { label: 'Unban User', value: 'UNBAN_USER' },
-  { label: 'Update Config', value: 'UPDATE_CONFIG' },
-  { label: 'System Event', value: 'SYSTEM_EVENT' },
-  { label: 'Login', value: 'LOGIN' },
-  { label: 'Logout', value: 'LOGOUT' },
-];
+const formatAuditActionLabel = (action) =>
+  String(action || '')
+    .split('_')
+    .filter(Boolean)
+    .map((part) => (part === 'IP' ? 'IP' : part.charAt(0) + part.slice(1).toLowerCase()))
+    .join(' ');
 
 const AuditLogs = () => {
   const [logs, setLogs] = useState([]);
+  const [availableActions, setAvailableActions] = useState([]);
   const [loading, setLoading] = useState(false);
 
   const [page, setPage] = useState(1);
@@ -47,7 +42,21 @@ const AuditLogs = () => {
 
       const res = await api.get('/admin/audit-logs', { params });
 
-      setLogs(res.data.logs || []);
+      const nextLogs = res.data.logs || [];
+      setLogs(nextLogs);
+      if (Array.isArray(res.data.availableActions)) {
+        const merged = [
+          ...new Set([
+            ...res.data.availableActions,
+            ...nextLogs.map((l) => l.action).filter(Boolean),
+          ]),
+        ];
+        setAvailableActions(merged);
+      } else if (nextLogs.length > 0) {
+        setAvailableActions((prev) => [
+          ...new Set([...prev, ...nextLogs.map((l) => l.action).filter(Boolean)]),
+        ]);
+      }
       setPage(res.data.page || 1);
       setTotalPages(res.data.totalPages || 1);
     } catch (err) {
@@ -147,17 +156,25 @@ const AuditLogs = () => {
 
         <div className="grid md:grid-cols-4 gap-3">
           <div className="md:col-span-1">
-            <label className="block text-xs text-slate-600 dark:text-slate-400 mb-1">
+            <label htmlFor="audit-action-filter" className="block text-xs text-slate-600 dark:text-slate-400 mb-1">
               Action
             </label>
             <select
+              id="audit-action-filter"
+              aria-label="Filter by audit action"
               value={actionFilter}
               onChange={(e) => setActionFilter(e.target.value)}
               className="w-full bg-slate-50 dark:bg-slate-950 border border-slate-300 dark:border-slate-700 rounded-lg px-3 py-2 text-sm text-slate-800 dark:text-slate-200 focus:outline-none focus:ring-1 focus:ring-emerald-500"
             >
-              {ACTION_OPTIONS.map((opt) => (
-                <option key={opt.value || 'ALL'} value={opt.value}>
-                  {opt.label}
+              <option value="">All Actions</option>
+              {[
+                ...new Set([
+                  ...availableActions,
+                  ...(actionFilter ? [actionFilter] : []),
+                ]),
+              ].map((act) => (
+                <option key={act} value={act}>
+                  {formatAuditActionLabel(act)}
                 </option>
               ))}
             </select>

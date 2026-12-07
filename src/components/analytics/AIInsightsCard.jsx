@@ -1,5 +1,5 @@
 import React, { useMemo } from 'react';
-import { Sparkles, TrendingUp, AlertCircle, Info } from 'lucide-react';
+import { Sparkles, TrendingUp, Info } from 'lucide-react';
 
 export const AIInsightsCard = ({ data, loading }) => {
   const insights = useMemo(() => {
@@ -104,7 +104,7 @@ export const AIInsightsCard = ({ data, loading }) => {
           const isSuccess = insight.type === 'success';
           return (
             <div key={idx} className="flex gap-4 p-4 rounded-lg bg-slate-800/50 border border-slate-700/50 hover:bg-slate-750 transition-colors">
-              <div className={`mt-1 \${isSuccess ? 'text-emerald-400' : 'text-indigo-400'}`}>
+              <div className={`mt-1 ${isSuccess ? 'text-emerald-400' : 'text-indigo-400'}`}>
                 <Icon className="w-5 h-5" />
               </div>
               <div>

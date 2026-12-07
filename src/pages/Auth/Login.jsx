@@ -4,13 +4,15 @@ import { useAuth } from '../../hooks/useAuth';
 import { Button } from '../../components/ui/Button';
 import { Input } from '../../components/ui/Input';
 import { Card } from '../../components/ui/Card';
-import { Lock, Mail, ArrowRight, Sparkles, Shield } from 'lucide-react';
+import { Lock, Mail, ArrowRight, Shield } from 'lucide-react';
 import { ThemeToggle } from '../../components/ui/ThemeToggle';
 import toast from 'react-hot-toast';
 import api from '../../services/api';
 
 const Login = () => {
   const [formData, setFormData] = useState({ email: '', password: '' });
+  const [twoFactorState, setTwoFactorState] = useState(null);
+  const [twoFactorCode, setTwoFactorCode] = useState('');
   const [loading, setLoading] = useState(false);
   const [searchParams] = useSearchParams();
 
@@ -21,15 +23,42 @@ const Login = () => {
     const error = searchParams.get('error');
     if (error === 'no_account') {
       toast.error('No account found. Please register first.');
+    } else if (error === 'account_banned') {
+      toast.error('Your account has been banned. Please contact support.');
     } else if (error === 'oauth_failed') {
       toast.error('Google authentication failed. Please try again.');
     } else if (error === 'oauth_unconfigured') {
       toast.error('Google OAuth is not configured on the server. Set client credentials in server/.env.');
+    } else if (error === 'use_admin_login') {
+      toast.error('Administrator accounts must sign in through the Admin Portal.');
     }
   }, [searchParams]);
 
   const handleSubmit = async (e) => {
     e.preventDefault();
+
+    if (twoFactorState) {
+      if (!twoFactorCode.trim()) {
+        toast.error('Please enter your 6-digit verification code');
+        return;
+      }
+      setLoading(true);
+      try {
+        const res = await api.post('/auth/login/verify-2fa', {
+          email: twoFactorState.email,
+          code: twoFactorCode.trim(),
+        });
+        const { token, user } = res.data;
+        login(user, token);
+        toast.success(`Welcome back, ${user.name}!`);
+        navigate('/dashboard');
+      } catch (err) {
+        toast.error(err.response?.data?.message || 'Two-factor verification failed');
+      } finally {
+        setLoading(false);
+      }
+      return;
+    }
 
     if (!formData.email || !formData.password) {
       toast.error('Please enter email and password');
@@ -42,6 +71,15 @@ const Login = () => {
         email: formData.email,
         password: formData.password,
       });
+
+      if (res.data?.requiresTwoFactor) {
+        setTwoFactorState({
+          email: res.data.email || formData.email,
+          devCode: import.meta.env.DEV ? res.data.devCode : undefined,
+        });
+        toast.success(res.data.message || 'Verification code sent to your email.');
+        return;
+      }
 
       const { token, user } = res.data;
       login(user, token);
@@ -80,38 +118,74 @@ const Login = () => {
         </div>
 
         <form onSubmit={handleSubmit} className="space-y-5">
-          <Input
-            label="Email Address"
-            type="email"
-            placeholder="you@example.com"
-            value={formData.email}
-            onChange={(e) => setFormData({ ...formData, email: e.target.value })}
-            icon={<Mail className="w-5 h-5" />}
-            required
-          />
-          <div>
-            <div className="flex justify-between items-center mb-2.5">
-              <label className="block text-xs font-medium text-slate-700 dark:text-slate-300 uppercase tracking-wider">
-                Password
-              </label>
-              <Link to="/forgot-password" className="text-xs text-emerald-400 hover:text-emerald-300 transition-colors">
-                Forgot?
-              </Link>
+          {twoFactorState ? (
+            <div className="space-y-4">
+              <div className="rounded-xl bg-emerald-500/10 border border-emerald-500/30 p-3 text-xs text-emerald-700 dark:text-emerald-300">
+                Enter the 6-digit verification code sent to <span className="font-mono font-semibold">{twoFactorState.email}</span>.
+                {twoFactorState.devCode && (
+                  <p className="mt-1 font-mono text-[11px]">Dev code: {twoFactorState.devCode}</p>
+                )}
+              </div>
+              <Input
+                label="Verification Code"
+                type="text"
+                inputMode="numeric"
+                placeholder="123456"
+                value={twoFactorCode}
+                onChange={(e) => setTwoFactorCode(e.target.value)}
+                required
+              />
+              <Button type="submit" isLoading={loading} className="w-full group">
+                <span>Verify & Sign In</span>
+                {!loading && <ArrowRight className="w-4 h-4 ml-2 group-hover:translate-x-1 transition-transform" />}
+              </Button>
+              <button
+                type="button"
+                onClick={() => {
+                  setTwoFactorState(null);
+                  setTwoFactorCode('');
+                }}
+                className="w-full text-xs text-slate-500 hover:text-slate-700 dark:hover:text-slate-300 transition-colors"
+              >
+                ← Use a different account
+              </button>
             </div>
-            <Input
-              type="password"
-              placeholder="••••••••"
-              value={formData.password}
-              onChange={(e) => setFormData({ ...formData, password: e.target.value })}
-              required
-              className="mb-0"
-            />
-          </div>
+          ) : (
+            <>
+              <Input
+                label="Email Address"
+                type="email"
+                placeholder="you@example.com"
+                value={formData.email}
+                onChange={(e) => setFormData({ ...formData, email: e.target.value })}
+                icon={<Mail className="w-5 h-5" />}
+                required
+              />
+              <div>
+                <div className="flex justify-between items-center mb-2.5">
+                  <label className="block text-xs font-medium text-slate-700 dark:text-slate-300 uppercase tracking-wider">
+                    Password
+                  </label>
+                  <Link to="/forgot-password" className="text-xs text-emerald-400 hover:text-emerald-300 transition-colors">
+                    Forgot?
+                  </Link>
+                </div>
+                <Input
+                  type="password"
+                  placeholder="••••••••"
+                  value={formData.password}
+                  onChange={(e) => setFormData({ ...formData, password: e.target.value })}
+                  required
+                  className="mb-0"
+                />
+              </div>
 
-          <Button type="submit" isLoading={loading} className="w-full group">
-            <span>Sign In</span>
-            {!loading && <ArrowRight className="w-4 h-4 ml-2 group-hover:translate-x-1 transition-transform" />}
-          </Button>
+              <Button type="submit" isLoading={loading} className="w-full group">
+                <span>Sign In</span>
+                {!loading && <ArrowRight className="w-4 h-4 ml-2 group-hover:translate-x-1 transition-transform" />}
+              </Button>
+            </>
+          )}
         </form>
 
         <div className="mt-6 space-y-4">

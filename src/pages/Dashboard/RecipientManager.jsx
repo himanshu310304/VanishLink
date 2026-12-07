@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useCallback } from 'react';
 import { useParams, Link } from 'react-router-dom';
 import api from '../../services/api';
 
@@ -11,24 +11,23 @@ const RecipientManager = () => {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState(null);
 
-  useEffect(() => {
-    fetchData();
-  }, [id]);
-
-  const fetchData = async () => {
+  const fetchData = useCallback(async () => {
     try {
-      // Use the new architecture endpoints
       const invRes = await api.get(`/links/${id}/invitations`);
       setInvitations(invRes.data.invitations || []);
 
       const secRes = await api.get(`/links/${id}/invitations/security-events`);
       setSecurityEvents(secRes.data.events || []);
     } catch (err) {
-      setError('Failed to fetch data');
+      setError(err.response?.data?.message || 'Failed to fetch data');
     } finally {
       setLoading(false);
     }
-  };
+  }, [id]);
+
+  useEffect(() => {
+    fetchData();
+  }, [fetchData]);
 
   const handleAddRecipient = async (e) => {
     e.preventDefault();
@@ -51,7 +50,7 @@ const RecipientManager = () => {
       await api.patch(`/links/${id}/invitations/${invId}/status`, { status: 'revoked' });
       fetchData();
     } catch (err) {
-      setError('Failed to revoke invitation');
+      setError(err.response?.data?.message || 'Failed to revoke invitation');
     }
   };
 
@@ -60,7 +59,7 @@ const RecipientManager = () => {
       await api.patch(`/links/${id}/invitations/${invId}/status`, { status: 'frozen' });
       fetchData();
     } catch (err) {
-      setError('Failed to freeze invitation');
+      setError(err.response?.data?.message || 'Failed to freeze invitation');
     }
   };
 

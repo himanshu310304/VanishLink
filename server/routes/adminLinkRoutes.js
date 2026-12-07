@@ -1,79 +1,84 @@
 // server/routes/adminLinkRoutes.js
 const express = require('express');
+const mongoose = require('mongoose');
 const Link = require('../models/Link');
-const { auditLogger } = require('../middleware/auditLogger');
-const { logAuditEvent } = require('../scripts/auditLogger');
-const { basicUrlSafetyCheck } = require('../scripts/urlSafety'); // ⬅️ add this
+const { createAuditLog } = require('../middleware/auditLogger');
+const { basicUrlSafetyCheck } = require('../scripts/urlSafety');
+const { validateObjectIdParam } = require('../middleware/auth');
+const { escapeRegex } = require('../utils/urlValidator');
+const { validateQueryAllowlist } = require('../middleware/requestSanitizer');
+const { deleteLinkCascade } = require('../services/cleanupService');
 
 const router = express.Router();
 
 /**
  * GET /api/admin/links
- * Query params:
- *  - search
- *  - status: active | expired | blocked
- *  - moderation: flagged | removed
- *  - risk: flagged | high
- *  - page, limit
  */
 router.get('/', async (req, res) => {
   try {
+    const queryCheck = validateQueryAllowlist(req.query, [
+      'search',
+      'status',
+      'moderation',
+      'risk',
+      'page',
+      'limit',
+    ]);
+    if (!queryCheck.valid) {
+      return res.status(400).json({ message: queryCheck.message });
+    }
+
     const {
       search = '',
       status,
       moderation,
-      risk,        // ⬅ NEW
-      page = 1,
-      limit = 20,
+      risk,
+      page: rawPage = 1,
+      limit: rawLimit = 20,
     } = req.query;
 
     const andConditions = [];
 
-    // text search
-    if (search.trim()) {
-      const regex = new RegExp(search.trim(), 'i');
+    if (typeof search === 'string' && search.trim()) {
+      const regex = new RegExp(escapeRegex(search.trim()), 'i');
       andConditions.push({
-        $or: [
-          { slug: regex },
-          { title: regex },
-          { targetUrl: regex },
-        ],
+        $or: [{ slug: regex }, { title: regex }, { targetUrl: regex }],
       });
     }
 
-    // status filter
-    if (status && ['active', 'expired', 'blocked'].includes(status)) {
+    if (status !== undefined && status !== '') {
+      if (typeof status !== 'string' || !['active', 'expired', 'blocked'].includes(status)) {
+        return res.status(400).json({ message: 'Invalid status filter' });
+      }
       andConditions.push({ status });
     }
 
-    // moderation filter
-    if (moderation === 'flagged') {
-      andConditions.push({ moderationStatus: 'flagged' });
-    } else if (moderation === 'removed') {
-      andConditions.push({ moderationStatus: 'removed' });
+    if (moderation !== undefined && moderation !== '') {
+      if (moderation === 'flagged') {
+        andConditions.push({ moderationStatus: 'flagged' });
+      } else if (moderation === 'removed') {
+        andConditions.push({ moderationStatus: 'removed' });
+      } else {
+        return res.status(400).json({ message: 'Invalid moderation filter' });
+      }
     }
 
-    // ⭐ NEW: risk filter
-    if (risk === 'flagged') {
-      // flagged by AI or by admin
-      andConditions.push({
-        $or: [
-          { isFlagged: true },
-          { moderationStatus: 'flagged' },
-        ],
-      });
-
-    } else if (risk === 'high') {
-      // high-risk based on AI safety scanner
-      andConditions.push({
-        safetyVerdict: 'high',
-      });
+    if (risk !== undefined && risk !== '') {
+      if (risk === 'flagged') {
+        andConditions.push({
+          $or: [{ isFlagged: true }, { moderationStatus: 'flagged' }],
+        });
+      } else if (risk === 'high') {
+        andConditions.push({ safetyVerdict: 'high' });
+      } else {
+        return res.status(400).json({ message: 'Invalid risk filter' });
+      }
     }
 
     const q = andConditions.length > 0 ? { $and: andConditions } : {};
 
-    const pageNum = Number(page) || 1;
-    const limitNum = Number(limit) || 20;
+    const pageNum = Math.max(1, parseInt(rawPage, 10) || 1);
+    const limitNum = Math.min(100, Math.max(1, parseInt(rawLimit, 10) || 20));
 
     const [items, total] = await Promise.all([
       Link.find(q)
@@ -85,7 +90,7 @@ router.get('/', async (req, res) => {
 
     const pages = Math.ceil(total / limitNum) || 1;
 
-    res.json({
+    return res.json({
       items,
       total,
       page: pageNum,
@@ -96,53 +101,85 @@ router.get('/', async (req, res) => {
     });
   } catch (err) {
     console.error('Error in GET /api/admin/links:', err);
-    res.status(500).json({ message: 'Internal server error' });
+    return res.status(500).json({ message: 'Internal server error' });
   }
 });
 
 /**
  * PATCH /api/admin/links/:id
  */
-router.patch('/:id', 
-  auditLogger('BLOCK_LINK', (req, data) => `slug: ${data.slug || req.params.id}`),
-  async (req, res) => {
+router.patch('/:id', validateObjectIdParam('id'), async (req, res) => {
   try {
     const { id } = req.params;
-    const { status, maxClicks } = req.body;
+    const { status, maxClicks } = req.body || {};
 
     const update = {};
-    if (status && ['active', 'expired', 'blocked'].includes(status)) {
+    if (status !== undefined) {
+      if (!['active', 'expired', 'blocked'].includes(status)) {
+        return res.status(400).json({ message: 'Invalid status value' });
+      }
       update.status = status;
-    }
-    if (typeof maxClicks === 'number') {
-      update.maxClicks = maxClicks;
+      if (status === 'active') {
+        // Reactivating via Admin Link Management clears any prior moderation block/flag cleanly
+        update.moderationStatus = 'clean';
+        update.isFlagged = false;
+        update.flagReason = null;
+        update.moderatedBy = req.user?.email || 'admin';
+        update.moderatedAt = new Date();
+      } else if (status === 'blocked') {
+        update.moderationStatus = 'removed';
+        update.isFlagged = true;
+        update.moderatedBy = req.user?.email || 'admin';
+        update.moderatedAt = new Date();
+      }
     }
 
-    const updated = await Link.findByIdAndUpdate(id, { $set: update }, { new: true });
+    if (maxClicks !== undefined) {
+      const parsed = Number(maxClicks);
+      if (!Number.isFinite(parsed) || parsed < 0 || parsed > 10000000) {
+        return res.status(400).json({ message: 'Invalid maxClicks value' });
+      }
+      update.maxClicks = Math.floor(parsed);
+    }
+
+    if (Object.keys(update).length === 0) {
+      return res.status(400).json({ message: 'No valid update fields supplied' });
+    }
+
+    const updated = await Link.findByIdAndUpdate(id, { $set: update }, { returnDocument: 'after' });
     if (!updated) return res.status(404).json({ message: 'Link not found' });
 
-    await logAuditEvent({
-      action: 'UPDATE_LINK',
-      target: `slug: ${updated.slug} (id: ${updated._id})`,
-      adminName: 'Admin Console',
-      ipAddress: req.ip,
-      metadata: {
+    const auditAction =
+      update.status === 'blocked'
+        ? 'BLOCK_LINK'
+        : update.status === 'active'
+          ? 'UNBLOCK_LINK'
+          : 'UPDATE_LINK';
+
+    await createAuditLog(
+      auditAction,
+      req.user,
+      `slug: ${updated.slug} (id: ${updated._id})`,
+      {
+        targetId: String(updated._id),
+        ip: req.ip,
+        userAgent: req.get('user-agent'),
         status: updated.status,
         maxClicks: updated.maxClicks,
-      },
-    });
+      }
+    );
 
-    res.json(updated);
+    return res.json(updated);
   } catch (err) {
     console.error('Error in PATCH /api/admin/links/:id:', err);
-    res.status(500).json({ message: 'Internal server error' });
+    return res.status(500).json({ message: 'Internal server error' });
   }
 });
 
 /**
  * POST /api/admin/links/:id/flag
  */
-router.post('/:id/flag', async (req, res) => {
+router.post('/:id/flag', validateObjectIdParam('id'), async (req, res) => {
   try {
     const { id } = req.params;
     const { reason, notes } = req.body || {};
@@ -151,27 +188,26 @@ router.post('/:id/flag', async (req, res) => {
     if (!link) return res.status(404).json({ message: 'Link not found' });
 
     link.isFlagged = true;
-    link.flagReason = reason || link.flagReason || 'Manually flagged by admin';
+    link.flagReason = reason ? String(reason).slice(0, 300) : link.flagReason || 'Manually flagged by admin';
     link.flaggedAt = link.flaggedAt || new Date();
     link.moderationStatus = 'flagged';
-    link.moderatedBy = 'Admin Console';
+    link.moderatedBy = req.user?.email || 'admin';
     link.moderatedAt = new Date();
-    if (notes) link.moderationNotes = notes;
+    if (notes !== undefined) link.moderationNotes = String(notes).slice(0, 500);
 
     await link.save();
 
-    await logAuditEvent({
-      action: 'FLAG_LINK',
-      target: `slug: ${link.slug} (id: ${link._id})`,
-      adminName: 'Admin Console',
-      ipAddress: req.ip,
-      metadata: { reason: link.flagReason },
+    await createAuditLog('FLAG_LINK', req.user, `slug: ${link.slug} (id: ${link._id})`, {
+      targetId: String(link._id),
+      ip: req.ip,
+      userAgent: req.get('user-agent'),
+      reason: link.flagReason,
     });
 
-    res.json(link);
+    return res.json(link);
   } catch (err) {
     console.error('Error in POST /api/admin/links/:id/flag:', err);
-    res.status(500).json({ message: 'Internal server error' });
+    return res.status(500).json({ message: 'Internal server error' });
   }
 });
 
@@ -183,89 +219,110 @@ router.post('/bulk-moderate', async (req, res) => {
     let { ids, action, reason, notes } = req.body || {};
     ids = Array.isArray(ids) ? ids : [];
 
-    if (!ids.length)
-      return res.status(400).json({ message: 'ids array cannot be empty' });
-
-    if (!['flag', 'block'].includes(action))
-      return res.status(400).json({ message: 'action must be "flag" or "block"' });
-
-    const links = await Link.find({ _id: { $in: ids } });
-
-    const now = new Date();
-    let updatedCount = 0;
-
-    for (const link of links) {
-      if (action === 'flag') {
-        link.isFlagged = true;
-        link.flagReason = reason || link.flagReason || 'Bulk flagged by admin';
-        link.flaggedAt = link.flaggedAt || now;
-        link.moderationStatus = 'flagged';
-      } else if (action === 'block') {
-        link.status = 'blocked';
-        link.isFlagged = true;
-        link.moderationStatus = 'removed';
-      }
-
-      link.moderatedBy = 'Admin Console';
-      link.moderatedAt = now;
-      if (notes) link.moderationNotes = notes;
-
-      await link.save();
-      updatedCount++;
+    if (!ids.length || ids.length > 200) {
+      return res.status(400).json({ message: 'ids array must contain between 1 and 200 IDs' });
     }
 
-    await logAuditEvent({
-      action: action === 'flag' ? 'BULK_FLAG_LINKS' : 'BULK_REMOVE_LINKS',
-      target: `ids: ${ids.join(',')}`,
-      adminName: 'Admin Console',
-      ipAddress: req.ip,
-      metadata: { action, updatedCount },
+    const validIds = ids.filter((id) => mongoose.Types.ObjectId.isValid(String(id)));
+    if (validIds.length !== ids.length) {
+      return res.status(400).json({ message: 'One or more link IDs are invalid' });
+    }
+
+    if (!['flag', 'block'].includes(action)) {
+      return res.status(400).json({ message: 'action must be "flag" or "block"' });
+    }
+
+    const now = new Date();
+    const links = await Link.find({ _id: { $in: validIds } }).select('_id flagReason');
+    if (links.length === 0) {
+      return res.json({ success: true, updatedCount: 0 });
+    }
+
+    const ops = links.map((link) => {
+      const cleanReason = typeof reason === 'string' && reason.trim() ? reason.trim().slice(0, 300) : null;
+      const setFields =
+        action === 'flag'
+          ? {
+              isFlagged: true,
+              flagReason: cleanReason || link.flagReason || 'Bulk flagged by admin',
+              flaggedAt: now,
+              moderationStatus: 'flagged',
+              moderatedBy: req.user?.email || 'admin',
+              moderatedAt: now,
+            }
+          : {
+              status: 'blocked',
+              isFlagged: true,
+              moderationStatus: 'removed',
+              moderatedBy: req.user?.email || 'admin',
+              moderatedAt: now,
+            };
+
+      if (notes) setFields.moderationNotes = String(notes).slice(0, 500);
+
+      return {
+        updateOne: {
+          filter: { _id: link._id },
+          update: { $set: setFields },
+        },
+      };
     });
 
-    res.json({ success: true, updatedCount });
+    const bulkRes = await Link.bulkWrite(ops);
+    const updatedCount = bulkRes.modifiedCount || links.length;
+
+    await createAuditLog(
+      action === 'flag' ? 'BULK_FLAG_LINKS' : 'BULK_REMOVE_LINKS',
+      req.user,
+      `ids: ${validIds.join(',')}`,
+      {
+        ip: req.ip,
+        userAgent: req.get('user-agent'),
+        action,
+        updatedCount,
+      }
+    );
+
+    return res.json({ success: true, updatedCount });
   } catch (err) {
     console.error('Error in POST /api/admin/links/bulk-moderate:', err);
-    res.status(500).json({ message: 'Internal server error' });
+    return res.status(500).json({ message: 'Internal server error' });
   }
 });
 
 /**
  * DELETE /api/admin/links/:id
  */
-router.delete('/:id',
-  auditLogger('DELETE_LINK', (req) => `link ID: ${req.params.id}`),
-  async (req, res) => {
+router.delete('/:id', validateObjectIdParam('id'), async (req, res) => {
   try {
     const { id } = req.params;
-
-    const deleted = await Link.findByIdAndDelete(id);
+    const deleted = await deleteLinkCascade(id);
     if (!deleted) return res.status(404).json({ message: 'Link not found' });
 
-    await logAuditEvent({
-      action: 'DELETE_LINK',
-      target: `slug: ${deleted.slug} (id: ${deleted._id})`,
-      adminName: 'Admin Console',
-      ipAddress: req.ip,
-      metadata: {
+    await createAuditLog(
+      'DELETE_LINK',
+      req.user,
+      `slug: ${deleted.slug} (id: ${deleted._id})`,
+      {
+        targetId: String(deleted._id),
+        ip: req.ip,
+        userAgent: req.get('user-agent'),
         title: deleted.title,
         targetUrl: deleted.targetUrl,
         ownerEmail: deleted.ownerEmail || null,
         status: deleted.status,
-      },
-    });
+      }
+    );
 
-    res.json({ success: true });
+    return res.json({ success: true });
   } catch (err) {
     console.error('Error in DELETE /api/admin/links/:id:', err);
-    res.status(500).json({ message: 'Internal server error' });
+    return res.status(500).json({ message: 'Internal server error' });
   }
 });
 
 /**
  * POST /api/admin/links/rescan-safety
- * Body: { onlyMissing?: boolean }
- * - onlyMissing = true  → only links that don't have safetyScore yet
- * - onlyMissing = false → rescan everything
  */
 router.post('/rescan-safety', async (req, res) => {
   try {
@@ -274,40 +331,62 @@ router.post('/rescan-safety', async (req, res) => {
       ? { $or: [{ safetyScore: null }, { safetyVerdict: null }] }
       : {};
 
-    const links = await Link.find(query);
+    const links = await Link.find(query)
+      .select('_id targetUrl flagReason flaggedAt isFlagged moderationStatus')
+      .lean();
     const now = new Date();
-    let updatedCount = 0;
 
-    for (const link of links) {
-      const safety = basicUrlSafetyCheck(link.targetUrl);
-
-      link.safetyScore = safety.score;
-      link.safetyVerdict = safety.verdict;
-      link.isFlagged = safety.flagRecommended;
-      if (safety.flagRecommended) {
-        link.flagReason = link.flagReason || 'auto_flag_safety_scanner_rescan';
-        link.flaggedAt = link.flaggedAt || now;
-        link.moderationStatus = 'flagged';
-      }
-
-      await link.save();
-      updatedCount += 1;
+    if (links.length === 0) {
+      return res.json({ success: true, updatedCount: 0 });
     }
 
-    await logAuditEvent({
-      action: 'RESCAN_LINK_SAFETY',
-      target: `rescan_safety onlyMissing=${onlyMissing}`,
-      adminName: 'Admin Console',
-      ipAddress: req.ip,
-      metadata: { updatedCount, onlyMissing },
+    const ops = links.map((link) => {
+      const safety = basicUrlSafetyCheck(link.targetUrl);
+      const isNonScannerFlag =
+        Boolean(link.isFlagged) &&
+        Boolean(link.flagReason) &&
+        !String(link.flagReason).startsWith('auto_flag_safety_scanner');
+
+      const setFields = {
+        safetyScore: safety.score,
+        safetyVerdict: safety.verdict,
+        isFlagged: isNonScannerFlag ? true : safety.flagRecommended,
+      };
+      if (safety.flagRecommended && !isNonScannerFlag) {
+        setFields.flagReason = link.flagReason || 'auto_flag_safety_scanner_rescan';
+        setFields.flaggedAt = link.flaggedAt || now;
+        if (link.moderationStatus !== 'removed') {
+          setFields.moderationStatus = 'flagged';
+        }
+      }
+      return {
+        updateOne: {
+          filter: { _id: link._id },
+          update: { $set: setFields },
+        },
+      };
     });
 
-    res.json({ success: true, updatedCount });
+    await Link.bulkWrite(ops);
+    const updatedCount = links.length;
+
+    await createAuditLog(
+      'RESCAN_LINK_SAFETY',
+      req.user,
+      `rescan_safety onlyMissing=${Boolean(onlyMissing)}`,
+      {
+        ip: req.ip,
+        userAgent: req.get('user-agent'),
+        updatedCount,
+        onlyMissing: Boolean(onlyMissing),
+      }
+    );
+
+    return res.json({ success: true, updatedCount });
   } catch (err) {
     console.error('Error in POST /api/admin/links/rescan-safety:', err);
-    res.status(500).json({ message: 'Internal server error' });
+    return res.status(500).json({ message: 'Internal server error' });
   }
 });
-
 
 module.exports = router;

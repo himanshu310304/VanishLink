@@ -12,50 +12,47 @@ const OAuthCallback = () => {
   const hasRun = useRef(false);
 
   useEffect(() => {
-    // Prevent duplicate execution in React StrictMode
     if (hasRun.current) return;
     hasRun.current = true;
+
     const handleOAuth = async () => {
-      const token = searchParams.get('token');
+      const code = searchParams.get('code');
       const error = searchParams.get('error');
 
       if (error) {
-        toast.error('OAuth login failed');
+        if (error === 'account_banned') {
+          toast.error('Your account has been banned. Please contact support.');
+        } else {
+          toast.error('OAuth login failed');
+        }
         navigate('/login', { replace: true });
         return;
       }
 
-      if (!token) {
-        toast.error('No token received');
+      if (!code) {
+        toast.error('Invalid OAuth callback parameters');
         navigate('/login', { replace: true });
         return;
       }
 
       try {
-        // Fetch user details
-        const response = await api.get('/auth/me', {
-          headers: { Authorization: `Bearer ${token}` }
-        });
-        
-        const user = response.data.user;
-        if (!user) throw new Error('No user data');
+        const res = await api.post('/auth/oauth/exchange', { code });
+        const { token, user } = res.data || {};
+        if (!token || !user) throw new Error('Invalid exchange response');
 
-        // Login
         login(user, token);
-        
-        // Redirect
         const destination = user.role === 'admin' ? '/admin' : '/dashboard';
         toast.success(`Welcome, ${user.name}!`);
         navigate(destination, { replace: true });
       } catch (err) {
-        console.error('OAuth error:', err);
-        toast.error('Authentication failed');
+        console.error('OAuth exchange error:', err);
+        toast.error(err.response?.data?.message || 'Authentication failed');
         navigate('/login', { replace: true });
       }
     };
 
     handleOAuth();
-  }, []); // Empty dependency - run once
+  }, [login, navigate, searchParams]);
 
   return (
     <div className="min-h-screen flex items-center justify-center bg-slate-50 dark:bg-slate-950">

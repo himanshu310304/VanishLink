@@ -24,7 +24,7 @@ function basicUrlSafetyCheck(rawUrl) {
   let parsed;
   try {
     parsed = new URL(rawUrl);
-  } catch (e) {
+  } catch {
     // if it’s not even a valid URL, treat it as high risk
     return {
       url: rawUrl,

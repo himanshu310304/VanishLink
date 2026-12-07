@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useState, useEffect } from 'react';
 import { createPortal } from 'react-dom';
 import { Flag, X } from 'lucide-react';
 import { Button } from '../ui/Button';
@@ -10,6 +10,15 @@ export function ReportOverlay({ linkId, linkSlug, onReported }) {
   const [reason, setReason] = useState('SPAM');
   const [description, setDescription] = useState('');
   const [isSubmitting, setIsSubmitting] = useState(false);
+
+  useEffect(() => {
+    if (!isOpen) return undefined;
+    const handleKeyDown = (e) => {
+      if (e.key === 'Escape') setIsOpen(false);
+    };
+    window.addEventListener('keydown', handleKeyDown);
+    return () => window.removeEventListener('keydown', handleKeyDown);
+  }, [isOpen]);
 
   const reasons = [
     { value: 'SPAM', label: 'Spam or unwanted content' },
@@ -86,10 +95,13 @@ export function ReportOverlay({ linkId, linkSlug, onReported }) {
 
       {/* Full Screen Overlay - Rendered with Portal */}
       {createPortal(
-        <div 
+        <div
           className="fixed inset-0 bg-slate-50 dark:bg-black/80 backdrop-blur-md z-[999999] flex items-center justify-center p-4"
           style={{ position: 'fixed', top: 0, left: 0, right: 0, bottom: 0 }}
           onClick={() => setIsOpen(false)}
+          role="dialog"
+          aria-modal="true"
+          aria-label="Report link"
         >
           <div 
             className="bg-white dark:bg-slate-900 rounded-2xl border border-slate-300 dark:border-slate-700 shadow-2xl w-full max-w-2xl"

@@ -1,14 +1,15 @@
 // src/pages/Admin/UserControls.jsx
-import React, { useEffect, useState } from 'react';
-import { Shield, UserX, Search, ChevronDown } from 'lucide-react';
+import React, { useEffect, useState, useCallback } from 'react';
+import { UserX, Search, ChevronDown } from 'lucide-react';
 import api from '../../services/api';
 import { Card } from '../../components/ui/Card';
 import { Button } from '../../components/ui/Button';
 import { Badge } from '../../components/ui/Badge';
 import toast from 'react-hot-toast';
-import { adminSocket } from '../../services/adminSocket';
+import { useSocket } from '../../context/SocketContext';
 
 const ROLE_COLORS = {
+  user: 'bg-slate-700/60 text-slate-100',
   regular: 'bg-slate-700/60 text-slate-100',
   premium: 'bg-indigo-500/20 text-indigo-300',
   admin: 'bg-emerald-500/20 text-emerald-300',
@@ -28,7 +29,9 @@ const UserControls = () => {
   const [loading, setLoading] = useState(false);
   const [savingId, setSavingId] = useState(null);
 
-  const fetchUsers = async () => {
+  const socket = useSocket();
+
+  const fetchUsers = useCallback(async () => {
     setLoading(true);
     try {
       const res = await api.get('/admin/users', {
@@ -41,32 +44,29 @@ const UserControls = () => {
       setUsers(res.data.users || []);
     } catch (err) {
       console.error('Error fetching admin users:', err);
-      toast.error(
-        err.response?.data?.message || 'Failed to load users'
-      );
+      toast.error(err.response?.data?.message || 'Failed to load users');
     } finally {
       setLoading(false);
     }
-  };
+  }, [search, roleFilter, statusFilter]);
 
-  const fetchRolesMeta = async () => {
+  const fetchRolesMeta = useCallback(async () => {
     try {
       const res = await api.get('/admin/users/roles');
       setRolesMeta(res.data.roles || []);
     } catch (err) {
       console.error('Error fetching role features:', err);
     }
-  };
+  }, []);
 
-  // Initial load
   useEffect(() => {
     fetchUsers();
     fetchRolesMeta();
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, []);
+  }, [fetchUsers, fetchRolesMeta]);
 
-  // 🔴 Real-time socket listeners
   useEffect(() => {
+    if (!socket) return undefined;
+
     const handleUserAdded = (user) => {
       setUsers((prev) => {
         if (prev.find((u) => u._id === user._id)) return prev;
@@ -75,19 +75,17 @@ const UserControls = () => {
     };
 
     const handleUserUpdated = (user) => {
-      setUsers((prev) =>
-        prev.map((u) => (u._id === user._id ? user : u))
-      );
+      setUsers((prev) => prev.map((u) => (u._id === user._id ? user : u)));
     };
 
-    adminSocket.on('admin:user-added', handleUserAdded);
-    adminSocket.on('admin:user-updated', handleUserUpdated);
+    socket.on('admin:user-added', handleUserAdded);
+    socket.on('admin:user-updated', handleUserUpdated);
 
     return () => {
-      adminSocket.off('admin:user-added', handleUserAdded);
-      adminSocket.off('admin:user-updated', handleUserUpdated);
+      socket.off('admin:user-added', handleUserAdded);
+      socket.off('admin:user-updated', handleUserUpdated);
     };
-  }, []);
+  }, [socket]);
 
   const handleSearchSubmit = (e) => {
     e.preventDefault();
@@ -160,10 +158,11 @@ const UserControls = () => {
           </p>
         </div>
 
-        <div className="flex items-center gap-2 px-4 py-2 bg-emerald-500/20 border border-emerald-500/30 rounded-full\">
-          <div className="w-2.5 h-2.5 rounded-full bg-emerald-400 animate-pulse\"></div>\n          <span className="text-emerald-300 font-medium\">Active</span>
+        <div className="flex items-center gap-2 px-4 py-2 bg-emerald-500/20 border border-emerald-500/30 rounded-full">
+          <div className="w-2.5 h-2.5 rounded-full bg-emerald-400 animate-pulse"></div>
+          <span className="text-emerald-300 font-medium">Active</span>
         </div>
-        <div className="absolute -top-4 -right-4 w-32 h-32 bg-indigo-500/10 rounded-full blur-3xl\"></div>
+        <div className="pointer-events-none absolute -top-4 -right-4 w-32 h-32 bg-indigo-500/10 rounded-full blur-3xl"></div>
       </div>
 
       <div className="grid grid-cols-1 xl:grid-cols-3 gap-6">
@@ -196,7 +195,7 @@ const UserControls = () => {
                 }}
               >
                 <option value="">All Roles</option>
-                <option value="regular">Regular</option>
+                <option value="user">Regular</option>
                 <option value="premium">Premium</option>
                 <option value="admin">Admin</option>
               </select>
@@ -270,7 +269,7 @@ const UserControls = () => {
                                 'bg-slate-100 dark:bg-slate-800 text-slate-100')
                             }
                           >
-                            <option value="regular">Regular</option>
+                            <option value="user">Regular</option>
                             <option value="premium">Premium</option>
                             <option value="admin">Admin</option>
                           </select>

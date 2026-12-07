@@ -456,7 +456,7 @@ const LinkManagement = () => {
           <RefreshCcw className="w-4 h-4 mr-2" />
           Refresh
         </Button>
-        <div className="absolute -top-4 -left-4 w-32 h-32 bg-blue-500/10 rounded-full blur-3xl\"></div>
+        <div className="pointer-events-none absolute -top-4 -left-4 w-32 h-32 bg-blue-500/10 rounded-full blur-3xl"></div>
       </div>
 
       {/* Filters */}
@@ -714,24 +714,26 @@ const LinkManagement = () => {
                             {link.status !== 'blocked' ? (
                               <Button
                                 variant="outline"
-                                size="icon"
+                                size="sm"
                                 className="border-red-500/40 text-red-400 hover:bg-red-500/10"
                                 onClick={() =>
                                   updateStatus(link._id, 'blocked')
                                 }
                                 title="Block link"
+                                aria-label="Block link"
                               >
                                 <ShieldOff className="w-4 h-4" />
                               </Button>
                             ) : (
                               <Button
                                 variant="outline"
-                                size="icon"
+                                size="sm"
                                 className="border-emerald-500/40 text-emerald-400 hover:bg-emerald-500/10"
                                 onClick={() =>
                                   updateStatus(link._id, 'active')
                                 }
                                 title="Unblock link"
+                                aria-label="Unblock link"
                               >
                                 <ShieldOff className="w-4 h-4 rotate-180" />
                               </Button>
@@ -739,10 +741,11 @@ const LinkManagement = () => {
 
                             <Button
                               variant="outline"
-                              size="icon"
+                              size="sm"
                               className="border-slate-600 text-slate-700 dark:text-slate-300 hover:bg-red-500/10 hover:text-red-400"
                               onClick={() => deleteLink(link._id)}
                               title="Delete link"
+                              aria-label="Delete link"
                             >
                               <Trash2 className="w-4 h-4" />
                             </Button>

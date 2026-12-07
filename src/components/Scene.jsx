@@ -1,7 +1,6 @@
 import React, { useRef } from 'react';
 import { Canvas, useFrame } from '@react-three/fiber';
-import { Float, Sphere, MeshDistortMaterial, Stars, Line } from '@react-three/drei';
-import * as THREE from 'three';
+import { Float, Sphere, MeshDistortMaterial, Stars } from '@react-three/drei';
 
 const AnimatedShapes = () => {
   const sphereRef1 = useRef(null);

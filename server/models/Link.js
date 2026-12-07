@@ -1,5 +1,6 @@
 // server/models/Link.js
 const mongoose = require('mongoose');
+const bcrypt = require('bcryptjs');
 
 // ---- Conditional redirect sub-schemas ----
 
@@ -26,7 +27,6 @@ const ConditionalRedirectSchema = new mongoose.Schema(
   {
     enabled: { type: Boolean, default: false },
 
-    // device-based overrides
     deviceRules: {
       mobileUrl: { type: String, default: null },
       desktopUrl: { type: String, default: null },
@@ -34,19 +34,16 @@ const ConditionalRedirectSchema = new mongoose.Schema(
       botUrl: { type: String, default: null },
     },
 
-    // list of time windows (server local time)
     timeOfDayRules: {
       type: [TimeWindowSchema],
       default: [],
     },
 
-    // weekday vs weekend
     dayTypeRules: {
       weekdayUrl: { type: String, default: null },
       weekendUrl: { type: String, default: null },
     },
 
-    // click-count-based routing
     clickRules: {
       type: [ClickRangeSchema],
       default: [],
@@ -60,7 +57,7 @@ const WebhookConfigSchema = new mongoose.Schema(
   {
     enabled: { type: Boolean, default: false },
     url: { type: String, default: null },
-    secret: { type: String, default: null }, // sent as header for verification
+    secret: { type: String, default: null },
 
     triggers: {
       onFirstClick: { type: Boolean, default: false },
@@ -74,20 +71,18 @@ const WebhookConfigSchema = new mongoose.Schema(
 const linkSchema = new mongoose.Schema(
   {
     title: { type: String },
-    // optional meta / description text – useful for similarity
     metaDescription: { type: String, default: null },
 
     slug: { type: String, required: true, unique: true },
     targetUrl: { type: String, required: true },
 
-    // NEW: link visibility
     visibility: {
       type: String,
       enum: ['public', 'private'],
       default: 'public',
     },
-    
-    // NEW: Zero-Trust Recipient-Bound sharing
+
+    // Zero-Trust Recipient-Bound sharing
     isRecipientBound: { type: Boolean, default: false },
     allowedVerificationMethods: {
       type: [String],
@@ -106,34 +101,36 @@ const linkSchema = new mongoose.Schema(
     },
 
     password: { type: String, default: null },
+    passwordVersion: { type: Number, default: 0 },
     isOneTime: { type: Boolean, default: false },
-    maxClicks: { type: Number, default: 0 }, // 0 = unlimited
+    maxClicks: { type: Number, default: 0, min: 0 }, // 0 = unlimited
     expiresAt: { type: Date, default: null },
     showPreview: { type: Boolean, default: false },
     collection: { type: String, default: 'General' },
     scheduleStart: { type: Date, default: null },
 
-
-    clicks: { type: Number, default: 0 },
-    status: { type: String, default: 'active' },
+    clicks: { type: Number, default: 0, min: 0 },
+    status: {
+      type: String,
+      enum: ['active', 'expired', 'blocked'],
+      default: 'active',
+    },
 
     // Creator info
     creatorName: { type: String, default: 'Anonymous' },
-    creatorAvatar: { type: String, default: null }, // URL to creator's avatar
+    creatorAvatar: { type: String, default: null },
 
-    // Who actually owns this link (for per-user dashboards)
-    ownerEmail: { type: String, default: null },
+    ownerEmail: { type: String, default: null, lowercase: true, trim: true },
     createdBy: { type: mongoose.Schema.Types.ObjectId, ref: 'User', default: null },
 
     // Favorites / Highlights
     isFavorite: { type: Boolean, default: false },
 
-    // 🔎 Moderation fields
+    // Moderation fields
     isFlagged: { type: Boolean, default: false },
     flagReason: { type: String, default: null },
     flaggedAt: { type: Date, default: null },
 
-    // clean = normal, flagged = under review, removed = policy-removal
     moderationStatus: {
       type: String,
       enum: ['clean', 'flagged', 'removed'],
@@ -150,13 +147,11 @@ const linkSchema = new mongoose.Schema(
       default: null,
     },
 
-    // 🧠 Dynamic conditional redirect config
     conditionalRedirect: {
       type: ConditionalRedirectSchema,
       default: () => ({}),
     },
 
-    // 🌐 Webhook configuration per link
     webhookConfig: {
       type: WebhookConfigSchema,
       default: () => ({
@@ -165,10 +160,40 @@ const linkSchema = new mongoose.Schema(
       }),
     },
   },
-  { timestamps: true }
+  { timestamps: true, suppressReservedKeysWarning: true }
 );
 
+linkSchema.pre('save', async function () {
+  if (!this.isModified('password')) return;
+  if (!this.password) return;
+  if (/^\$2[aby]\$/.test(this.password)) return;
+  this.password = await bcrypt.hash(this.password, 10);
+});
+
+linkSchema.methods.compareLinkPassword = async function (candidatePassword) {
+  if (!this.password || typeof candidatePassword !== 'string') return false;
+  return bcrypt.compare(candidatePassword, this.password);
+};
+
+function sanitizeLinkTransform(_doc, ret) {
+  ret.hasPassword = Boolean(ret.password);
+  delete ret.password;
+  if (ret.webhookConfig && ret.webhookConfig.secret) {
+    ret.webhookConfig = {
+      ...ret.webhookConfig,
+      hasSecret: true,
+    };
+    delete ret.webhookConfig.secret;
+  }
+  return ret;
+}
+
+linkSchema.set('toJSON', { transform: sanitizeLinkTransform });
+linkSchema.set('toObject', { transform: sanitizeLinkTransform });
+
 linkSchema.index({ ownerEmail: 1, createdAt: -1 });
-linkSchema.index({ visibility: 1, createdAt: -1 });
+linkSchema.index({ createdBy: 1, createdAt: -1 });
+linkSchema.index({ visibility: 1, status: 1, createdAt: -1 });
+linkSchema.index({ status: 1, createdAt: -1 });
 
 module.exports = mongoose.model('Link', linkSchema);

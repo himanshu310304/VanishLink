@@ -2,7 +2,7 @@
 import React, { useState, useEffect } from 'react';
 import { Card } from '../../components/ui/Card';
 import { Button } from '../../components/ui/Button';
-import { Shield, Globe, Zap, Save, Clock, Flag, X, Plus } from 'lucide-react';
+import { Shield, Globe, Save, Clock, Flag, X, Plus } from 'lucide-react';
 import toast from 'react-hot-toast';
 import api from '../../services/api';
 
@@ -12,7 +12,9 @@ const SystemSettings = () => {
   const [settings, setSettings] = useState({
     maxLinkTTL: 30,
     slugRegex: '^[a-zA-Z0-9-_]+$',
-    allowAnonymousLinks: true,
+    allowAnonymousLinks: false,
+    enableAnalytics: true,
+    enableQRCodes: true,
     ipBlockingEnabled: true,
     suspiciousThreshold: 500,
     blockDuration: 10,
@@ -21,6 +23,7 @@ const SystemSettings = () => {
     rateLimitLinkCreation: { max: 100 },
     bannedKeywords: [],
     autoFlagBannedKeywords: true,
+    autoModeration: false,
   });
   const [newKeyword, setNewKeyword] = useState('');
 
@@ -44,9 +47,23 @@ const SystemSettings = () => {
   const handleSave = async () => {
     try {
       setLoading(true);
-      console.log('🔄 Saving settings:', settings);
-      const response = await api.patch('/admin/settings', settings);
-      console.log('✅ Settings saved:', response.data);
+      const payload = {
+        maxLinkTTL: settings.maxLinkTTL,
+        slugRegex: settings.slugRegex,
+        allowAnonymousLinks: Boolean(settings.allowAnonymousLinks),
+        enableAnalytics: settings.enableAnalytics !== false,
+        enableQRCodes: settings.enableQRCodes !== false,
+        ipBlockingEnabled: settings.ipBlockingEnabled !== false,
+        suspiciousThreshold: settings.suspiciousThreshold,
+        blockDuration: settings.blockDuration,
+        rateLimitGeneral: settings.rateLimitGeneral,
+        rateLimitAuth: settings.rateLimitAuth,
+        rateLimitLinkCreation: settings.rateLimitLinkCreation,
+        bannedKeywords: Array.isArray(settings.bannedKeywords) ? settings.bannedKeywords : [],
+        autoFlagBannedKeywords: settings.autoFlagBannedKeywords !== false,
+        autoModeration: Boolean(settings.autoModeration),
+      };
+      await api.patch('/admin/settings', payload);
       toast.success("✅ Settings updated! Changes are now active.", {
         duration: 4000,
         style: {
@@ -65,7 +82,6 @@ const SystemSettings = () => {
   };
 
   const updateSetting = (key, value) => {
-    console.log('Updating setting:', key, value);
     setSettings(prev => ({ ...prev, [key]: value }));
   };
 
@@ -83,7 +99,7 @@ const SystemSettings = () => {
         <Button onClick={handleSave} isLoading={loading} disabled={loading} className="w-full md:w-auto">
           <Save className="w-4 h-4 mr-2" /> {loading ? 'Saving...' : 'Save Changes'}
         </Button>
-        <div className="absolute -top-4 -right-4 w-32 h-32 bg-purple-500/10 rounded-full blur-3xl"></div>
+        <div className="pointer-events-none absolute -top-4 -right-4 w-32 h-32 bg-purple-500/10 rounded-full blur-3xl"></div>
       </div>
 
       <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
@@ -98,8 +114,8 @@ const SystemSettings = () => {
               <label className="block text-sm font-medium text-slate-700 dark:text-slate-300 mb-1.5">Max Link TTL (Days)</label>
               <input 
                 type="number" 
-                value={settings.maxLinkTTL} 
-                onChange={(e) => updateSetting('maxLinkTTL', parseInt(e.target.value))}
+                value={settings.maxLinkTTL ?? 30} 
+                onChange={(e) => updateSetting('maxLinkTTL', Number.parseInt(e.target.value, 10) || 1)}
                 className="w-full bg-slate-100 dark:bg-slate-800/80 border border-slate-600/50 rounded-lg px-3 py-2 text-slate-900 dark:text-white placeholder-slate-500 focus:outline-none focus:border-emerald-500 focus:ring-2 focus:ring-emerald-500/30" 
               />
               <p className="text-[10px] text-slate-500 mt-2">Maximum time-to-live for standard user links.</p>
@@ -113,14 +129,59 @@ const SystemSettings = () => {
                 className="w-full bg-slate-100 dark:bg-slate-800/30 border border-slate-300 dark:border-slate-700/50 rounded-lg px-3 py-2.5 text-emerald-400 font-mono text-sm focus:outline-none focus:border-emerald-500/50 focus:ring-1 focus:ring-emerald-500/30 backdrop-blur-sm transition-all duration-200" 
               />
             </div>
-            <div className="flex items-center justify-between p-4 bg-slate-100 dark:bg-slate-800/30 border border-slate-300 dark:border-slate-700/50 rounded-lg hover:bg-slate-100 dark:bg-slate-800/50 transition-all duration-200">
-                <span className="text-sm text-slate-700 dark:text-slate-300">Allow Anonymous Links</span>
-                <input 
-                  type="checkbox" 
-                  checked={settings.allowAnonymousLinks}
-                  onChange={(e) => updateSetting('allowAnonymousLinks', e.target.checked)}
-                  className="accent-emerald-500 w-4 h-4 cursor-pointer" 
-                />
+            <div className="flex items-center justify-between p-4 bg-slate-100 dark:bg-slate-800/30 border border-slate-300 dark:border-slate-700/50 rounded-lg">
+              <div>
+                <label htmlFor="setting-allow-anon" className="text-sm font-medium text-slate-700 dark:text-slate-300 cursor-pointer">
+                  Allow Anonymous Link Creation
+                </label>
+                <p className="text-[11px] text-slate-500">Permit unauthenticated POST /api/links requests</p>
+              </div>
+              <input
+                id="setting-allow-anon"
+                aria-label="Allow Anonymous Link Creation"
+                type="checkbox"
+                checked={Boolean(settings.allowAnonymousLinks)}
+                onChange={(e) => updateSetting('allowAnonymousLinks', e.target.checked)}
+                className="accent-emerald-500 w-4 h-4 cursor-pointer shrink-0"
+              />
+            </div>
+
+            <div className="flex items-center justify-between p-4 bg-slate-100 dark:bg-slate-800/30 border border-slate-300 dark:border-slate-700/50 rounded-lg">
+              <div>
+                <label htmlFor="setting-enable-analytics" className="text-sm font-medium text-slate-700 dark:text-slate-300 cursor-pointer">
+                  Enable Click Analytics
+                </label>
+                <p className="text-[11px] text-slate-500">Record click events and serve /api/analytics reports</p>
+              </div>
+              <input
+                id="setting-enable-analytics"
+                aria-label="Enable Click Analytics"
+                type="checkbox"
+                checked={settings.enableAnalytics !== false}
+                onChange={(e) => updateSetting('enableAnalytics', e.target.checked)}
+                className="accent-emerald-500 w-4 h-4 cursor-pointer shrink-0"
+              />
+            </div>
+
+            <div className="flex items-center justify-between p-4 bg-slate-100 dark:bg-slate-800/30 border border-slate-300 dark:border-slate-700/50 rounded-lg">
+              <div>
+                <label htmlFor="setting-enable-qr" className="text-sm font-medium text-slate-700 dark:text-slate-300 cursor-pointer">
+                  Enable QR Code Generation
+                </label>
+                <p className="text-[11px] text-slate-500">Expose QR modal downloads in user dashboard</p>
+              </div>
+              <input
+                id="setting-enable-qr"
+                aria-label="Enable QR Code Generation"
+                type="checkbox"
+                checked={settings.enableQRCodes !== false}
+                onChange={(e) => updateSetting('enableQRCodes', e.target.checked)}
+                className="accent-emerald-500 w-4 h-4 cursor-pointer shrink-0"
+              />
+            </div>
+
+            <div className="p-3 bg-slate-100/70 dark:bg-slate-900/60 border border-slate-300 dark:border-slate-800 rounded-lg text-xs text-slate-600 dark:text-slate-400">
+              <span className="font-medium text-slate-800 dark:text-slate-200">Email OTP Verification:</span> Always required during account registration (mandatory security policy).
             </div>
           </div>
         </Card>
@@ -136,8 +197,8 @@ const SystemSettings = () => {
               <label className="block text-sm font-medium text-slate-700 dark:text-slate-300 mb-1.5">General API Limit (Requests per 15min)</label>
               <input 
                 type="number" 
-                value={settings.rateLimitGeneral?.max || 1000} 
-                onChange={(e) => updateSetting('rateLimitGeneral', { ...settings.rateLimitGeneral, max: parseInt(e.target.value) })}
+                value={settings.rateLimitGeneral?.max ?? 1000} 
+                onChange={(e) => updateSetting('rateLimitGeneral', { ...settings.rateLimitGeneral, max: Number.parseInt(e.target.value, 10) || 10 })}
                 className="w-full bg-slate-100 dark:bg-slate-800/80 border border-slate-600/50 rounded-lg px-3 py-2 text-slate-900 dark:text-white focus:outline-none focus:border-emerald-500 focus:ring-2 focus:ring-emerald-500/30" 
               />
               <p className="text-[10px] text-slate-500 mt-2">Maximum requests per IP in 15 minutes.</p>
@@ -147,8 +208,8 @@ const SystemSettings = () => {
               <label className="block text-sm font-medium text-slate-700 dark:text-slate-300 mb-1.5">Auth Limit (Requests per 15min)</label>
               <input 
                 type="number" 
-                value={settings.rateLimitAuth?.max || 20} 
-                onChange={(e) => updateSetting('rateLimitAuth', { ...settings.rateLimitAuth, max: parseInt(e.target.value) })}
+                value={settings.rateLimitAuth?.max ?? 20} 
+                onChange={(e) => updateSetting('rateLimitAuth', { ...settings.rateLimitAuth, max: Number.parseInt(e.target.value, 10) || 5 })}
                 className="w-full bg-slate-100 dark:bg-slate-800/80 border border-slate-600/50 rounded-lg px-3 py-2 text-slate-900 dark:text-white focus:outline-none focus:border-emerald-500 focus:ring-2 focus:ring-emerald-500/30" 
               />
               <p className="text-[10px] text-slate-500 mt-2">Login/register attempts per IP.</p>
@@ -158,19 +219,36 @@ const SystemSettings = () => {
               <label className="block text-sm font-medium text-slate-700 dark:text-slate-300 mb-1.5">Link Creation Limit (Per Hour)</label>
               <input 
                 type="number" 
-                value={settings.rateLimitLinkCreation?.max || 100} 
-                onChange={(e) => updateSetting('rateLimitLinkCreation', { ...settings.rateLimitLinkCreation, max: parseInt(e.target.value) })}
+                value={settings.rateLimitLinkCreation?.max ?? 100} 
+                onChange={(e) => updateSetting('rateLimitLinkCreation', { ...settings.rateLimitLinkCreation, max: Number.parseInt(e.target.value, 10) || 1 })}
                 className="w-full bg-slate-100 dark:bg-slate-800/80 border border-slate-600/50 rounded-lg px-3 py-2 text-slate-900 dark:text-white focus:outline-none focus:border-emerald-500 focus:ring-2 focus:ring-emerald-500/30" 
               />
               <p className="text-[10px] text-slate-500 mt-2">Maximum links created per hour.</p>
+            </div>
+
+            <div className="flex items-center justify-between p-4 bg-slate-100 dark:bg-slate-800/30 border border-slate-300 dark:border-slate-700/50 rounded-lg">
+              <div>
+                <label htmlFor="setting-ip-blocking" className="text-sm font-medium text-slate-700 dark:text-slate-300 cursor-pointer">
+                  Automatic IP Blocking
+                </label>
+                <p className="text-[11px] text-slate-500">Automatically block IPs exceeding request burst threshold</p>
+              </div>
+              <input
+                id="setting-ip-blocking"
+                aria-label="Automatic IP Blocking"
+                type="checkbox"
+                checked={settings.ipBlockingEnabled !== false}
+                onChange={(e) => updateSetting('ipBlockingEnabled', e.target.checked)}
+                className="accent-emerald-500 w-4 h-4 cursor-pointer shrink-0"
+              />
             </div>
 
             <div>
               <label className="block text-sm font-medium text-slate-700 dark:text-slate-300 mb-1.5">IP Suspicious Threshold (Req/Min)</label>
               <input 
                 type="number" 
-                value={settings.suspiciousThreshold || 500} 
-                onChange={(e) => updateSetting('suspiciousThreshold', parseInt(e.target.value))}
+                value={settings.suspiciousThreshold ?? 500} 
+                onChange={(e) => updateSetting('suspiciousThreshold', Number.parseInt(e.target.value, 10) || 10)}
                 className="w-full bg-slate-100 dark:bg-slate-800/80 border border-slate-600/50 rounded-lg px-3 py-2 text-slate-900 dark:text-white focus:outline-none focus:border-emerald-500 focus:ring-2 focus:ring-emerald-500/30" 
               />
               <p className="text-[10px] text-slate-500 mt-2">Auto-block IPs exceeding this rate.</p>
@@ -180,8 +258,8 @@ const SystemSettings = () => {
               <label className="block text-sm font-medium text-slate-700 dark:text-slate-300 mb-1.5">Auto-Block Duration (Minutes)</label>
               <input 
                 type="number" 
-                value={settings.blockDuration || 10} 
-                onChange={(e) => updateSetting('blockDuration', parseInt(e.target.value))}
+                value={settings.blockDuration ?? 10} 
+                onChange={(e) => updateSetting('blockDuration', Number.parseInt(e.target.value, 10) || 1)}
                 className="w-full bg-slate-100 dark:bg-slate-800/80 border border-slate-600/50 rounded-lg px-3 py-2 text-slate-900 dark:text-white focus:outline-none focus:border-emerald-500 focus:ring-2 focus:ring-emerald-500/30" 
               />
               <p className="text-[10px] text-slate-500 mt-2">How long to block suspicious IPs.</p>
@@ -198,14 +276,31 @@ const SystemSettings = () => {
           <div className="space-y-4">
             <div className="flex items-center justify-between p-4 bg-slate-100 dark:bg-slate-800/30 border border-slate-300 dark:border-slate-700/50 rounded-lg">
               <div>
-                <span className="text-sm text-slate-700 dark:text-slate-300 font-medium">Auto-Flag Banned Keywords</span>
-                <p className="text-xs text-slate-500 mt-1">Automatically block links containing banned words</p>
+                <label htmlFor="setting-auto-flag-kw" className="text-sm text-slate-700 dark:text-slate-300 font-medium cursor-pointer">Auto-Flag Banned Keywords</label>
+                <p className="text-xs text-slate-500 mt-1">Automatically flag links containing banned words for moderation review</p>
               </div>
-              <input 
+              <input
+                id="setting-auto-flag-kw"
+                aria-label="Auto-Flag Banned Keywords"
                 type="checkbox" 
-                checked={settings.autoFlagBannedKeywords}
+                checked={settings.autoFlagBannedKeywords !== false}
                 onChange={(e) => updateSetting('autoFlagBannedKeywords', e.target.checked)}
-                className="accent-emerald-500 w-4 h-4 cursor-pointer" 
+                className="accent-emerald-500 w-4 h-4 cursor-pointer shrink-0" 
+              />
+            </div>
+
+            <div className="flex items-center justify-between p-4 bg-slate-100 dark:bg-slate-800/30 border border-slate-300 dark:border-slate-700/50 rounded-lg">
+              <div>
+                <label htmlFor="setting-auto-mod" className="text-sm text-slate-700 dark:text-slate-300 font-medium cursor-pointer">Auto-Moderation Escalation</label>
+                <p className="text-xs text-slate-500 mt-1">Automatically flag high-risk heuristic URLs and high-priority user reports</p>
+              </div>
+              <input
+                id="setting-auto-mod"
+                aria-label="Auto-Moderation Escalation"
+                type="checkbox"
+                checked={Boolean(settings.autoModeration)}
+                onChange={(e) => updateSetting('autoModeration', e.target.checked)}
+                className="accent-emerald-500 w-4 h-4 cursor-pointer shrink-0"
               />
             </div>
 
@@ -277,17 +372,17 @@ const SystemSettings = () => {
              <div className="p-6 bg-slate-100 dark:bg-slate-800/30 rounded-lg border border-slate-300 dark:border-slate-700/50 hover:border-slate-300 dark:border-slate-700 transition-all duration-200 text-center">
                 <Clock className="w-8 h-8 text-slate-500 mx-auto mb-3" />
                 <h4 className="text-slate-900 dark:text-white font-semibold mb-2">Audit Logs</h4>
-                <p className="text-sm text-slate-600 dark:text-slate-400">Retain for 90 Days</p>
+                <p className="text-sm text-slate-600 dark:text-slate-400">90-Day MongoDB TTL expiry</p>
              </div>
              <div className="p-6 bg-slate-100 dark:bg-slate-800/30 rounded-lg border border-slate-300 dark:border-slate-700/50 hover:border-slate-300 dark:border-slate-700 transition-all duration-200 text-center">
                 <Shield className="w-8 h-8 text-slate-500 mx-auto mb-3" />
-                <h4 className="text-slate-900 dark:text-white font-semibold mb-2">Expired Links</h4>
-                <p className="text-sm text-slate-600 dark:text-slate-400">Hard delete after 7 Days</p>
+                <h4 className="text-slate-900 dark:text-white font-semibold mb-2">Ephemeral OTP & OAuth</h4>
+                <p className="text-sm text-slate-600 dark:text-slate-400">TTL purge (10m OTP / 60s OAuth)</p>
              </div>
              <div className="p-6 bg-slate-100 dark:bg-slate-800/30 rounded-lg border border-slate-300 dark:border-slate-700/50 hover:border-slate-300 dark:border-slate-700 transition-all duration-200 text-center">
                 <Globe className="w-8 h-8 text-slate-500 mx-auto mb-3" />
-                <h4 className="text-slate-900 dark:text-white font-semibold mb-2">Guest Data</h4>
-                <p className="text-sm text-slate-600 dark:text-slate-400">Purge every 24 Hours</p>
+                <h4 className="text-slate-900 dark:text-white font-semibold mb-2">Expired Links</h4>
+                <p className="text-sm text-slate-600 dark:text-slate-400">Retained until cascade deletion</p>
              </div>
           </div>
         </Card>

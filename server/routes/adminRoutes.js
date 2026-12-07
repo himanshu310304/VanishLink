@@ -1,22 +1,33 @@
 // server/routes/adminRoutes.js
 const express = require('express');
+const net = require('net');
 const router = express.Router();
 
 const Link = require('../models/Link');
 const AnalyticsEvent = require('../models/AnalyticsEvent');
 const AuditLog = require('../models/AuditLog');
 const SystemSettings = require('../models/SystemSettings');
-const { getBlockedIPs, getSuspiciousActivity, blockIP, unblockIP } = require('../middleware/ipBlocker');
-const { auditLogger, createAuditLog } = require('../middleware/auditLogger');
+const {
+  getBlockedIPs,
+  getSuspiciousActivity,
+  blockIP,
+  unblockIP,
+} = require('../middleware/ipBlocker');
+const { auditLogger, createAuditLog, redactSensitive } = require('../middleware/auditLogger');
+const {
+  ACTIVE_LINK_SELECT,
+  countCurrentlyActiveLinks,
+} = require('../services/linkConsumptionService');
 
 // GET /api/admin/overview
-// Returns system-wide aggregate metrics for the admin dashboard
 router.get('/overview', async (req, res) => {
   try {
-    // Basic counts from DB
-    const [totalLinks, activeLinks, clickAgg, uniqueIps] = await Promise.all([
+    const now = new Date();
+    const [totalLinks, activeCandidates, clickAgg, uniqueAgg] = await Promise.all([
       Link.countDocuments({}),
-      Link.countDocuments({ status: 'active' }),
+      Link.find({ status: 'active', moderationStatus: { $ne: 'removed' } })
+        .select(ACTIVE_LINK_SELECT)
+        .lean(),
       AnalyticsEvent.aggregate([
         {
           $group: {
@@ -30,32 +41,27 @@ router.get('/overview', async (req, res) => {
           },
         },
       ]),
-      AnalyticsEvent.distinct('ip'),
+      AnalyticsEvent.aggregate([
+        { $group: { _id: '$ip' } },
+        { $count: 'uniqueVisitors' },
+      ]),
     ]);
+    const activeLinks = await countCurrentlyActiveLinks(activeCandidates, now);
 
     const totalClicks = clickAgg[0]?.totalClicks ?? 0;
     const mobileClicks = clickAgg[0]?.mobileClicks ?? 0;
-    const uniqueVisitors = uniqueIps.length;
+    const uniqueVisitors = uniqueAgg[0]?.uniqueVisitors ?? 0;
     const mobilePercent =
-      totalClicks > 0
-        ? Math.round((mobileClicks / totalClicks) * 100)
-        : 0;
+      totalClicks > 0 ? Math.round((mobileClicks / totalClicks) * 100) : 0;
 
-    // Clicks over last 7 days
     const since = new Date();
-    since.setDate(since.getDate() - 6); // last 7 days including today
+    since.setDate(since.getDate() - 6);
 
     const timelineAgg = await AnalyticsEvent.aggregate([
-      {
-        $match: {
-          createdAt: { $gte: since },
-        },
-      },
+      { $match: { createdAt: { $gte: since } } },
       {
         $group: {
-          _id: {
-            $dateToString: { format: '%Y-%m-%d', date: '$createdAt' },
-          },
+          _id: { $dateToString: { format: '%Y-%m-%d', date: '$createdAt' } },
           clicks: { $sum: 1 },
         },
       },
@@ -67,30 +73,28 @@ router.get('/overview', async (req, res) => {
       clicks: row.clicks,
     }));
 
-    // "Recent system alerts" – for now, use recent analytics events
     const recentEventsRaw = await AnalyticsEvent.find({})
       .sort({ createdAt: -1 })
       .limit(5)
-      .select('slug ip country createdAt');
+      .select('slug ip country createdAt')
+      .lean();
 
     const recentEvents = recentEventsRaw.map((ev) => ({
       id: ev._id.toString(),
-      message: `Link /${ev.slug} clicked from ${
-        ev.country || 'Unknown'
-      } (${ev.ip || 'unknown IP'})`,
+      message: `Link /${ev.slug} clicked from ${ev.country || 'Unknown'} (${ev.ip || 'unknown IP'})`,
       createdAt: ev.createdAt,
     }));
 
-    // 🔎 NEW: log that an admin viewed the overview dashboard
     if (req.user) {
-      await createAuditLog('SYSTEM_EVENT', req.user, 'VIEW_ADMIN_OVERVIEW', {
+      await createAuditLog('VIEW_ADMIN_OVERVIEW', req.user, 'VIEW_ADMIN_OVERVIEW', {
         ip: req.ip,
+        userAgent: req.get('user-agent'),
         totalLinks,
         totalClicks,
       });
     }
 
-    res.json({
+    return res.json({
       totalLinks,
       totalClicks,
       activeLinks,
@@ -101,213 +105,146 @@ router.get('/overview', async (req, res) => {
     });
   } catch (err) {
     console.error('Admin overview error:', err);
-    res.status(500).json({ message: 'Failed to load admin overview' });
-  }
-});
-
-// GET /api/admin/audit-logs
-// Fetch audit logs with pagination and filtering
-router.get('/audit-logs', async (req, res) => {
-  try {
-    const {
-      page = 1,
-      limit = 50,
-      action,
-      adminId,
-      startDate,
-      endDate,
-    } = req.query;
-
-    const query = {};
-    
-    if (action) query.action = action;
-    if (adminId) query.adminId = adminId;
-    if (startDate || endDate) {
-      query.timestamp = {};
-      if (startDate) query.timestamp.$gte = new Date(startDate);
-      if (endDate) query.timestamp.$lte = new Date(endDate);
-    }
-
-    const pageNum = parseInt(page);
-    const limitNum = parseInt(limit);
-    const skip = (pageNum - 1) * limitNum;
-
-    const [logs, total] = await Promise.all([
-      AuditLog.find(query)
-        .sort({ timestamp: -1 })
-        .skip(skip)
-        .limit(limitNum)
-        .lean(),
-      AuditLog.countDocuments(query),
-    ]);
-
-    res.json({
-      logs,
-      total,
-      page: pageNum,
-      pages: Math.ceil(total / limitNum),
-    });
-  } catch (err) {
-    console.error('Audit logs fetch error:', err);
-    res.status(500).json({ message: 'Failed to fetch audit logs' });
+    return res.status(500).json({ message: 'Failed to load admin overview' });
   }
 });
 
 // GET /api/admin/settings
-// Get current system settings
 router.get('/settings', async (req, res) => {
   try {
-    console.log('Fetching system settings...');
-    console.log('User:', req.user);
-    
-    let settings = await SystemSettings.getSettings();
-    
-    console.log('Settings fetched:', settings ? 'Found' : 'Not found');
-    res.json(settings);
+    const settings = await SystemSettings.getSettings();
+    return res.json(settings);
   } catch (err) {
     console.error('Settings fetch error:', err);
-    console.error('Error stack:', err.stack);
-    res.status(500).json({ 
-      message: 'Failed to fetch settings',
-      error: err.message 
-    });
+    return res.status(500).json({ message: 'Failed to fetch settings' });
   }
 });
 
 // PATCH /api/admin/settings
-// Update system settings
 router.patch('/settings', async (req, res) => {
   try {
-    console.log('Updating system settings...');
-    console.log('User:', req.user);
-    console.log('Updates:', req.body);
-    
-    const adminId = req.user?.sub || req.user?._id; // JWT uses 'sub'
-    const updates = req.body;
-    
-    const settings = await SystemSettings.updateSettings(updates, adminId);
-    console.log('Settings updated in DB');
-    
-    // Broadcast settings reload to all middleware
+    const adminId = req.user?.sub || req.user?._id;
+    const settings = await SystemSettings.updateSettings(req.body || {}, adminId);
+
     const io = req.app.get('io');
     if (io) {
-      io.emit('settings:reload');
+      io.to('admin').emit('settings:reload');
     }
-    
-    // Create audit log manually after successful update
+
     if (req.user) {
-      try {
-        const auditData = {
-          action: 'UPDATE_SETTINGS',
-          adminId: req.user.sub || req.user._id,
-          adminEmail: req.user.email,
-          adminName: req.user.name || req.user.email,
-          target: 'System configuration',
-          details: { updates },
-          ip: req.ip || req.connection.remoteAddress || 'unknown',
-          userAgent: req.get('user-agent') || 'unknown',
-        };
-        console.log('Creating audit log with:', auditData);
-        
-        await AuditLog.create(auditData);
-        console.log('✅ Audit log created for settings update');
-      } catch (auditErr) {
-        console.error('Audit log failed:', auditErr.message);
-        console.error('Audit error stack:', auditErr.stack);
-      }
-    } else {
-      console.log('⚠️ No req.user found, audit log skipped');
+      await AuditLog.create({
+        action: 'UPDATE_SETTINGS',
+        adminId,
+        adminEmail: req.user.email,
+        adminName: req.user.name || req.user.email,
+        target: 'System configuration',
+        details: { updates: redactSensitive(req.body) },
+        ip: req.ip || req.socket?.remoteAddress || 'unknown',
+        userAgent: req.get('user-agent') || 'unknown',
+      });
     }
-    
-    console.log('Settings updated successfully');
-    
-    // Trigger immediate reload in middleware
+
     if (global.reloadSettings) {
       await global.reloadSettings();
-      console.log('🔄 Middleware settings reloaded immediately');
     }
-    
-    res.json(settings);
+
+    return res.json(settings);
   } catch (err) {
+    if (err.statusCode === 400) {
+      return res.status(400).json({ message: err.message });
+    }
     console.error('Settings update error:', err);
-    res.status(500).json({ 
-      message: 'Failed to update settings',
-      error: err.message 
-    });
+    return res.status(500).json({ message: 'Failed to update settings' });
   }
 });
 
 // POST /api/admin/settings/reload
-// Manually trigger settings reload (for testing)
 router.post('/settings/reload', async (req, res) => {
   try {
     if (global.reloadSettings) {
       await global.reloadSettings();
-      res.json({ message: 'Settings reloaded successfully' });
-    } else {
-      res.json({ message: 'Reload function not available' });
+      return res.json({ message: 'Settings reloaded successfully' });
     }
-  } catch (err) {
-    res.status(500).json({ message: 'Failed to reload settings' });
+    return res.json({ message: 'Reload function not available' });
+  } catch {
+    return res.status(500).json({ message: 'Failed to reload settings' });
   }
 });
 
 // GET /api/admin/security/blocked-ips
-// Get list of blocked IPs
 router.get('/security/blocked-ips', async (req, res) => {
   try {
     const blockedIPs = getBlockedIPs();
     const suspicious = getSuspiciousActivity();
-    
-    res.json({
+
+    return res.json({
       blockedIPs,
       suspiciousActivity: suspicious,
     });
   } catch (err) {
     console.error('Blocked IPs fetch error:', err);
-    res.status(500).json({ message: 'Failed to fetch blocked IPs' });
+    return res.status(500).json({ message: 'Failed to fetch blocked IPs' });
   }
 });
 
 // POST /api/admin/security/block-ip
-// Manually block an IP
-router.post('/security/block-ip',
-  auditLogger('BLOCK_IP', (req) => `IP: ${req.body.ip}`),
-  
+router.post(
+  '/security/block-ip',
+  auditLogger('BLOCK_IP', (req) => `IP: ${req.body?.ip || 'unknown'}`),
   async (req, res) => {
     try {
-      const { ip } = req.body;
-      
-      if (!ip) {
-        return res.status(400).json({ message: 'IP address required' });
+      const { ip, reason, durationMinutes } = req.body || {};
+      const cleanIp = String(ip || '').trim();
+      if (!cleanIp || net.isIP(cleanIp) === 0) {
+        return res.status(400).json({ message: 'Valid IPv4 or IPv6 address required' });
       }
-      
-      blockIP(ip);
-      res.json({ success: true, message: `IP ${ip} has been blocked` });
+
+      let durationMs = null;
+      if (durationMinutes !== undefined && durationMinutes !== null && durationMinutes !== '') {
+        const parsedMinutes = Number(durationMinutes);
+        if (!Number.isFinite(parsedMinutes) || parsedMinutes <= 0 || parsedMinutes > 525600) {
+          return res.status(400).json({ message: 'durationMinutes must be a positive number' });
+        }
+        durationMs = parsedMinutes * 60 * 1000;
+      }
+
+      const entry = blockIP(cleanIp, {
+        reason: typeof reason === 'string' && reason.trim() ? reason : 'Manually blocked by admin',
+        durationMs,
+      });
+
+      return res.json({
+        success: true,
+        message: `IP ${entry.ip} has been blocked`,
+        blocked: entry,
+      });
     } catch (err) {
+      if (err.statusCode === 400) {
+        return res.status(400).json({ message: err.message });
+      }
       console.error('Block IP error:', err);
-      res.status(500).json({ message: 'Failed to block IP' });
+      return res.status(500).json({ message: 'Failed to block IP' });
     }
   }
 );
 
 // POST /api/admin/security/unblock-ip
-// Manually unblock an IP
-router.post('/security/unblock-ip',
-  auditLogger('UNBLOCK_IP', (req) => `IP: ${req.body.ip}`),
+router.post(
+  '/security/unblock-ip',
+  auditLogger('UNBLOCK_IP', (req) => `IP: ${req.body?.ip || 'unknown'}`),
   async (req, res) => {
     try {
-      const { ip } = req.body;
-      
-      if (!ip) {
-        return res.status(400).json({ message: 'IP address required' });
+      const { ip } = req.body || {};
+      const cleanIp = String(ip || '').trim();
+      if (!cleanIp || net.isIP(cleanIp) === 0) {
+        return res.status(400).json({ message: 'Valid IPv4 or IPv6 address required' });
       }
-      
-      unblockIP(ip);
-      res.json({ success: true, message: `IP ${ip} has been unblocked` });
+
+      unblockIP(cleanIp);
+      return res.json({ success: true, message: `IP ${cleanIp} has been unblocked` });
     } catch (err) {
       console.error('Unblock IP error:', err);
-      res.status(500).json({ message: 'Failed to unblock IP' });
+      return res.status(500).json({ message: 'Failed to unblock IP' });
     }
   }
 );

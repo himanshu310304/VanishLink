@@ -2,7 +2,6 @@
 const request = require('supertest');
 const mongoose = require('mongoose');
 
-// Point to local test database
 const MONGO_URI = process.env.MONGO_URI || 'mongodb://127.0.0.1:27017/vanishlink_test';
 
 let app;
@@ -16,7 +15,6 @@ beforeAll(async () => {
     await mongoose.connect(MONGO_URI);
   }
 
-  // Load app and Link model
   const serverModule = require('../index');
   app = serverModule.app;
   Link = require('../models/Link');
@@ -29,44 +27,43 @@ afterAll(async () => {
 });
 
 describe('Concurrency & Race Condition Regression Suite', () => {
-  test('Strict one-time link: 10 concurrent requests must yield exactly 1 success (200), 9 rejections (410), 0 errors (500)', async () => {
-    const slug = `jest-onetime-${Date.now()}`;
-    const targetUrl = `https://example.com/target-${slug}`;
+  test.each([2, 10, 25, 50, 100])(
+    'Strict one-time link under concurrency C=%i yields strictly 1 success (200), C-1 rejections (410), 0 errors (500)',
+    async (concurrency) => {
+      const slug = `jest-onetime-c${concurrency}-${Date.now()}`;
+      const targetUrl = `https://example.com/target-${slug}`;
 
-    await Link.create({
-      title: 'Jest One Time Test',
-      slug,
-      targetUrl,
-      clicks: 0,
-      isOneTime: true,
-      maxClicks: 1,
-      status: 'active',
-      showPreview: false,
-    });
+      await Link.create({
+        title: `Jest One Time C=${concurrency}`,
+        slug,
+        targetUrl,
+        clicks: 0,
+        isOneTime: true,
+        maxClicks: 1,
+        status: 'active',
+        showPreview: false,
+      });
 
-    // Fire 10 simultaneous requests
-    const promises = Array.from({ length: 10 }, () =>
-      request(app).get(`/r/${slug}`)
-    );
+      const responses = await Promise.all(
+        Array.from({ length: concurrency }, () => request(app).get(`/r/${slug}`))
+      );
 
-    const responses = await Promise.all(promises);
+      const successes = responses.filter((r) => r.status === 200);
+      const rejections = responses.filter((r) => r.status === 410);
+      const serverErrors = responses.filter((r) => r.status === 500);
 
-    const successes = responses.filter((r) => r.status === 200);
-    const rejections = responses.filter((r) => r.status === 410);
-    const serverErrors = responses.filter((r) => r.status === 500);
+      expect(successes.length).toBe(1);
+      expect(rejections.length).toBe(concurrency - 1);
+      expect(serverErrors.length).toBe(0);
 
-    // Assertions
-    expect(successes.length).toBe(1);
-    expect(rejections.length).toBe(9);
-    expect(serverErrors.length).toBe(0);
+      const updated = await Link.findOne({ slug });
+      expect(updated.clicks).toBe(1);
+      expect(updated.status).toBe('expired');
+    },
+    30000
+  );
 
-    // Verify DB counter
-    const updated = await Link.findOne({ slug });
-    expect(updated.clicks).toBe(1);
-    expect(updated.status).toBe('expired');
-  });
-
-  test('Multi-click link (maxClicks=3): 10 concurrent requests must yield exactly 3 successes (200), 7 rejections (410), 0 errors (500)', async () => {
+  test('Multi-click link (maxClicks=5) under C=25 yields exactly 5 successes (200), 20 rejections (410), 0 errors (500)', async () => {
     const slug = `jest-multiclick-${Date.now()}`;
     const targetUrl = `https://example.com/target-${slug}`;
 
@@ -76,35 +73,32 @@ describe('Concurrency & Race Condition Regression Suite', () => {
       targetUrl,
       clicks: 0,
       isOneTime: false,
-      maxClicks: 3,
+      maxClicks: 5,
       status: 'active',
       showPreview: false,
     });
 
-    // Fire 10 simultaneous requests
-    const promises = Array.from({ length: 10 }, () =>
-      request(app).get(`/r/${slug}`)
+    const responses = await Promise.all(
+      Array.from({ length: 25 }, () => request(app).get(`/r/${slug}`))
     );
-
-    const responses = await Promise.all(promises);
 
     const successes = responses.filter((r) => r.status === 200);
     const rejections = responses.filter((r) => r.status === 410);
     const serverErrors = responses.filter((r) => r.status === 500);
 
-    expect(successes.length).toBe(3);
-    expect(rejections.length).toBe(7);
+    expect(successes.length).toBe(5);
+    expect(rejections.length).toBe(20);
     expect(serverErrors.length).toBe(0);
 
     const updated = await Link.findOne({ slug });
-    expect(updated.clicks).toBe(3);
+    expect(updated.clicks).toBe(5);
     expect(updated.status).toBe('expired');
   });
 
   test('Scheduled link: Concurrent requests prior to scheduleStart must all be rejected (403)', async () => {
     const slug = `jest-scheduled-${Date.now()}`;
     const targetUrl = `https://example.com/target-${slug}`;
-    const futureDate = new Date(Date.now() + 60 * 60 * 1000); // 1 hour in future
+    const futureDate = new Date(Date.now() + 60 * 60 * 1000);
 
     await Link.create({
       title: 'Jest Scheduled Test',
@@ -116,11 +110,9 @@ describe('Concurrency & Race Condition Regression Suite', () => {
       showPreview: false,
     });
 
-    const promises = Array.from({ length: 5 }, () =>
-      request(app).get(`/r/${slug}`)
+    const responses = await Promise.all(
+      Array.from({ length: 5 }, () => request(app).get(`/r/${slug}`))
     );
-
-    const responses = await Promise.all(promises);
 
     responses.forEach((r) => {
       expect(r.status).toBe(403);
@@ -134,7 +126,7 @@ describe('Concurrency & Race Condition Regression Suite', () => {
   test('Expired link: Concurrent requests after expiresAt must all be rejected (410)', async () => {
     const slug = `jest-expired-${Date.now()}`;
     const targetUrl = `https://example.com/target-${slug}`;
-    const pastDate = new Date(Date.now() - 60 * 60 * 1000); // 1 hour ago
+    const pastDate = new Date(Date.now() - 60 * 60 * 1000);
 
     await Link.create({
       title: 'Jest Expired Test',
@@ -146,11 +138,9 @@ describe('Concurrency & Race Condition Regression Suite', () => {
       showPreview: false,
     });
 
-    const promises = Array.from({ length: 5 }, () =>
-      request(app).get(`/r/${slug}`)
+    const responses = await Promise.all(
+      Array.from({ length: 5 }, () => request(app).get(`/r/${slug}`))
     );
-
-    const responses = await Promise.all(promises);
 
     responses.forEach((r) => {
       expect(r.status).toBe(410);
@@ -162,4 +152,3 @@ describe('Concurrency & Race Condition Regression Suite', () => {
     expect(updated.clicks).toBe(0);
   });
 });
-

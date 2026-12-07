@@ -7,7 +7,6 @@ import {
   Lock,
   Flame,
   Eye,
-  FolderOpen,
   Star,
   Filter,
   Search,
@@ -22,20 +21,24 @@ import { Table } from '../../components/ui/Table';
 import { Badge } from '../../components/ui/Badge';
 import { useClipboard } from '../../hooks/useClipboard';
 import { QRPopup } from '../../components/links/QRPopup';
-import { ReportLinkButton } from '../../components/links/ReportLinkButton';
+import { getLinkLifecycleStatus } from '../../utils/linkLifecycle';
 import api from '../../services/api';
 import { APP_BASE_URL } from '../../config/appUrl'; // uses env + origin
-import { useAuth } from '../../hooks/useAuth';
 
 const StatusBadges = ({ link }) => {
   const badges = [];
-  const now = new Date();
+  const lifecycleStatus = getLinkLifecycleStatus(link, new Date());
 
-  const isExpired =
-    link.status === 'expired' ||
-    (link.expiresAt && new Date(link.expiresAt) < now);
-
-  if (isExpired) {
+  if (lifecycleStatus === 'blocked') {
+    badges.push(
+      <span
+        key="blocked"
+        className="inline-flex items-center px-2 py-0.5 rounded-full text-[10px] font-medium bg-red-500/15 text-red-400 border border-red-500/40"
+      >
+        Blocked
+      </span>,
+    );
+  } else if (lifecycleStatus === 'expired') {
     badges.push(
       <span
         key="expired"
@@ -44,9 +47,7 @@ const StatusBadges = ({ link }) => {
         Expired
       </span>,
     );
-  }
-
-  if (link.scheduleStart && new Date(link.scheduleStart) > now) {
+  } else if (lifecycleStatus === 'scheduled') {
     badges.push(
       <span
         key="scheduled"
@@ -68,7 +69,7 @@ const StatusBadges = ({ link }) => {
     );
   }
 
-  if (link.password) {
+  if (link.hasPassword || link.password) {
     badges.push(
       <span
         key="locked"
@@ -110,7 +111,6 @@ const buildLinkUrl = (slug) => {
 };
 
 const MyLinks = () => {
-  const { user } = useAuth();
   const [isCreateOpen, setCreateOpen] = useState(false);
   const [editingLink, setEditingLink] = useState(null);
   const [deleteLink, setDeleteLink] = useState(null);
@@ -120,6 +120,7 @@ const MyLinks = () => {
 
   const [links, setLinks] = useState([]);
   const [loading, setLoading] = useState(true);
+  const [qrEnabled, setQrEnabled] = useState(true);
 
   const { copy } = useClipboard();
 
@@ -150,6 +151,14 @@ const MyLinks = () => {
 
   useEffect(() => {
     loadLinks();
+    api
+      .get('/settings/public')
+      .then((res) => {
+        if (typeof res.data?.enableQRCodes === 'boolean') {
+          setQrEnabled(res.data.enableQRCodes);
+        }
+      })
+      .catch(() => {});
   }, []);
 
   const handleLinkCreated = () => {
@@ -275,7 +284,7 @@ const MyLinks = () => {
       header: 'Security',
       cell: (row) => (
         <div className="flex gap-2">
-          {row.password && (
+          {(row.hasPassword || row.password) && (
             <Lock
               className="w-4 h-4 text-emerald-500"
               title="Password Protected"
@@ -317,16 +326,18 @@ const MyLinks = () => {
             >
               <Copy className="w-3.5 h-3.5" />
             </button>
-            <button
-              onClick={(e) => {
-                e.stopPropagation();
-                setQrLink(url);
-              }}
-              className="hover:text-slate-900 dark:text-white text-slate-500"
-              title="Get QR Code"
-            >
-              <QrCode className="w-3.5 h-3.5" />
-            </button>
+            {qrEnabled && (
+              <button
+                onClick={(e) => {
+                  e.stopPropagation();
+                  setQrLink(url);
+                }}
+                className="hover:text-slate-900 dark:text-white text-slate-500"
+                title="Get QR Code"
+              >
+                <QrCode className="w-3.5 h-3.5" />
+              </button>
+            )}
           </div>
         );
       },
@@ -334,18 +345,11 @@ const MyLinks = () => {
     {
       header: 'Status',
       cell: (row) => {
-        const now = new Date();
-        const isExpired =
-          row.status === 'expired' ||
-          (row.expiresAt && new Date(row.expiresAt) < now);
-        const isScheduled =
-          row.scheduleStart && new Date(row.scheduleStart) > now;
-
-        let label = 'Active';
-        if (isExpired) label = 'Expired';
-        else if (isScheduled) label = 'Scheduled';
-
-        return <Badge variant={isExpired ? 'danger' : 'success'}>{label}</Badge>;
+        const lifecycleStatus = getLinkLifecycleStatus(row, new Date());
+        if (lifecycleStatus === 'blocked') return <Badge variant="danger">Blocked</Badge>;
+        if (lifecycleStatus === 'expired') return <Badge variant="danger">Expired</Badge>;
+        if (lifecycleStatus === 'scheduled') return <Badge variant="warning">Scheduled</Badge>;
+        return <Badge variant="success">Active</Badge>;
       },
     },
     {
@@ -382,10 +386,6 @@ const MyLinks = () => {
               url={url}
               onEdit={() => handleEditLink(row)}
               onDelete={() => handleDeleteLink(row)}
-            />
-            <ReportLinkButton 
-              linkId={row._id} 
-              linkSlug={row.slug}
             />
           </div>
         );

@@ -32,7 +32,7 @@ In the modern digital age, sharing sensitive information (passwords, API keys, p
 ## 4. Pros and Cons
 
 ### Pros (Advantages)
-- **High Security:** Passwords and secrets are never stored in plain text. Links vanish without a trace once their condition is met.
+- **High Security:** Passwords are hashed with `bcryptjs`, and expired links atomically transition to `status: 'expired'` so destinations become inaccessible (`410`) while preserving audit/analytics history until explicit deletion.
 - **Defense in Depth:** Built-in IP blocking, brute-force rate limiters, and JWT authentication ensure the API is hardened against bots and attackers.
 - **Decoupled Architecture:** Using React for the frontend and Express/Node.js for the backend means the platform is highly scalable and mobile-app ready.
 - **Dynamic Configuration:** Admins can change rate limits and security thresholds live from the dashboard without needing to restart the server.
@@ -58,17 +58,17 @@ If you are discussing this project in a software engineering interview, here are
 
 ### Common Interview Questions & How to Answer Them
 
-**Q1: How do you handle database optimization when deleting expired links?**
-*Answer:* "Instead of running an expensive CRON job that loops through thousands of records every minute to delete expired links, I rely on MongoDB's TTL (Time-To-Live) indexes. When a link is created with an expiration, MongoDB automatically purges the document at the database level the exact second it expires, costing zero CPU overhead on my Node server."
+**Q1: How do you handle database optimization and expiration lifecycle?**
+*Answer:* "Short links enforce `expiresAt` checks atomically inside our conditional query (`consumeLinkQuota` via `findOneAndUpdate`) and transition cleanly to `status: 'expired'`, preserving link history for analytics and audit integrity while preventing expired redirects. Short-lived ephemeral collections (`OTP`, `OAuthCode`) and 90-day `AuditLog` records use native MongoDB TTL indexes for zero-overhead cleanup, and high-frequency dashboard queries use compound indexes (`{ ownerEmail: 1, createdAt: -1 }`, `{ createdBy: 1, createdAt: -1 }`, `{ link: 1, createdAt: -1 }`)."
 
 **Q2: What happens if your server restarts? Don't you lose your blocked IPs?**
-*Answer:* "Yes, currently the `blockedIPs` Set is held in RAM for maximum speed. For a production scale-up, my next architectural step is to implement **Redis**. I would use Redis as a fast, in-memory caching layer to store the blocked IPs and rate limit counts. This way, if the Node server restarts, or if I spin up 5 different Node servers behind a load balancer, they all share the same Redis block list."
+*Answer:* "Yes, currently the `blockedIPs` Map (`{ ip, reason, blockedAt, expiresAt }`) and rate-limit counters are held in process memory for zero extra infrastructure latency. For multi-instance horizontal scaling, the next step is moving rate-limit and IP block state into a shared Redis store."
 
 **Q3: How do you secure the Admin Dashboard?**
-*Answer:* "I implemented Role-Based Access Control (RBAC). When a user logs in, the backend issues a JWT (JSON Web Token). The payload of this token contains their role (`user` vs `admin`). Every request to an `/api/admin/*` route passes through an `AdminRoute` middleware that strictly verifies the JWT signature and checks if the role is exactly 'admin'. Furthermore, the React frontend also has Protected Routes that kick non-admins back to the homepage."
+*Answer:* "I implemented database-backed Role-Based Access Control (RBAC). Auth middleware verifies the HS256 JWT signature, checks that the user still exists in MongoDB, verifies `status !== 'banned'`, and matches the token's `tokenVersion` against the user record so bans, logouts, and password resets revoke active tokens immediately. Admin routes also enforce `requireAdmin` on the server alongside React route guards on the client."
 
 **Q4: How did you solve the problem of the React Router catching backend API requests?**
-*Answer:* "I kept a strict separation of paths. The Express backend serves API requests exclusively under the `/api/` prefix. The React router handles everything else. For the dynamic link redirecter (e.g., `vanishlink.com/my-secret`), I put a catch-all route `/:slug` at the very bottom of my React Router. It reads the slug, pings the backend `GET /api/links/:slug`, and if the link is valid, redirects the user."
+*Answer:* "I kept a strict separation of paths. Backend API and redirect endpoints run under `/api/`, `/r/:slug`, and `/secure-view/:token`. The React router handles everything else, placing a catch-all route `/:slug` at the bottom of the router so the frontend can check link metadata (`GET /api/links/:slug`), prompt for passwords or preview confirmation when enabled, and forward confirmed visits to `/r/:slug`."
 
 ---
 

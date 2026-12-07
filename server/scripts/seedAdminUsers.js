@@ -1,17 +1,15 @@
 // server/scripts/seedAdminUsers.js
 require('dotenv').config();
 const mongoose = require('mongoose');
-const AdminUser = require('../models/AdminUser');
+const User = require('../models/User');
 
-const MONGO_URI =
-  process.env.MONGO_URI || 'mongodb://127.0.0.1:27017/vanishlink_link';
+const MONGO_URI = process.env.MONGO_URI || 'mongodb://127.0.0.1:27017/vanishlink';
 
 async function run() {
   try {
     await mongoose.connect(MONGO_URI);
     console.log('✅ Mongo connected for seeding');
 
-    // upsert a few sample users
     const users = [
       {
         name: 'Agent 007',
@@ -22,7 +20,7 @@ async function run() {
       {
         name: 'Spam Bot',
         email: 'bot@spam.net',
-        role: 'regular',
+        role: 'user',
         status: 'banned',
       },
       {
@@ -34,15 +32,15 @@ async function run() {
     ];
 
     for (const u of users) {
-      const updated = await AdminUser.findOneAndUpdate(
+      const updated = await User.findOneAndUpdate(
         { email: u.email },
-        { $set: u, lastLoginAt: new Date() },
-        { upsert: true, new: true }
+        { $set: { ...u, lastLoginAt: new Date() } },
+        { upsert: true, returnDocument: 'after' }
       );
       console.log('Upserted:', updated.email);
     }
 
-    console.log('✅ Admin users seeded.');
+    console.log('✅ Users seeded.');
     process.exit(0);
   } catch (err) {
     console.error('Seed error:', err);

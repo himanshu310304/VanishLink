@@ -1,6 +1,8 @@
 // server/models/AuditLog.js
 const mongoose = require('mongoose');
 
+const AUDIT_TTL_SECONDS = 90 * 24 * 60 * 60; // 90 days
+
 const auditLogSchema = new mongoose.Schema({
   action: {
     type: String,
@@ -14,6 +16,7 @@ const auditLogSchema = new mongoose.Schema({
       'FLAG_LINK',
       'BAN_USER',
       'UNBAN_USER',
+      'CREATE_USER',
       'CHANGE_USER_ROLE',
       'UPDATE_USER',
       'UPDATE_SETTINGS',
@@ -37,7 +40,8 @@ const auditLogSchema = new mongoose.Schema({
   adminId: {
     type: mongoose.Schema.Types.ObjectId,
     ref: 'User',
-    required: true,
+    required: false,
+    default: null,
   },
   adminEmail: {
     type: String,
@@ -48,14 +52,14 @@ const auditLogSchema = new mongoose.Schema({
     required: true,
   },
   target: {
-    type: String, // Description of what was affected
+    type: String,
     required: true,
   },
   targetId: {
-    type: String, // ID of the affected resource
+    type: String,
   },
   details: {
-    type: mongoose.Schema.Types.Mixed, // Additional context
+    type: mongoose.Schema.Types.Mixed,
   },
   ip: {
     type: String,
@@ -67,11 +71,10 @@ const auditLogSchema = new mongoose.Schema({
   timestamp: {
     type: Date,
     default: Date.now,
-    index: true,
   },
 });
 
-// Index for efficient querying
+auditLogSchema.index({ timestamp: 1 }, { expireAfterSeconds: AUDIT_TTL_SECONDS });
 auditLogSchema.index({ timestamp: -1 });
 auditLogSchema.index({ adminId: 1, timestamp: -1 });
 auditLogSchema.index({ action: 1, timestamp: -1 });

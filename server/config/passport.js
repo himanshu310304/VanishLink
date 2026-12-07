@@ -1,42 +1,39 @@
+// server/config/passport.js
 const passport = require('passport');
 const GoogleStrategy = require('passport-google-oauth20').Strategy;
 const User = require('../models/User');
+const { getConfig } = require('./env');
 
-const GOOGLE_CLIENT_ID = process.env.GOOGLE_CLIENT_ID || '';
-const GOOGLE_CLIENT_SECRET = process.env.GOOGLE_CLIENT_SECRET || '';
-const GOOGLE_CALLBACK_URL = process.env.GOOGLE_CALLBACK_URL || 'http://localhost:5050/api/auth/google/callback';
+const { googleClientId, googleClientSecret, googleCallbackUrl } = getConfig();
 
-// Google OAuth Strategy
-if (GOOGLE_CLIENT_ID && GOOGLE_CLIENT_SECRET) {
+if (googleClientId && googleClientSecret) {
   passport.use(
     new GoogleStrategy(
       {
-        clientID: GOOGLE_CLIENT_ID,
-        clientSecret: GOOGLE_CLIENT_SECRET,
-        callbackURL: GOOGLE_CALLBACK_URL,
-        passReqToCallback: true, // Pass request to callback to access state
+        clientID: googleClientId,
+        clientSecret: googleClientSecret,
+        callbackURL: googleCallbackUrl,
+        passReqToCallback: true,
       },
       async (req, accessToken, refreshToken, profile, done) => {
         try {
-          const email = profile.emails?.[0]?.value;
-          if (!email) {
+          const rawEmail = profile.emails?.[0]?.value;
+          if (!rawEmail) {
             return done(new Error('No email from Google'), null);
           }
+          const email = rawEmail.trim().toLowerCase();
 
-          const state = req.query.state; // 'login' or 'register'
+          const state = req.query.state;
           let user = await User.findOne({ email });
 
-          // LOGIN FLOW: User must exist AND must be regular user (not admin)
           if (state === 'login') {
-            console.log('🔍 OAuth Login flow - checking user:', email);
             if (!user) {
-              console.log('❌ User not found');
               return done(null, false, { message: 'no_account' });
             }
-            console.log('👤 User found with role:', user.role);
-            // Block admins from using user login page
+            if (user.status === 'banned') {
+              return done(null, false, { message: 'account_banned' });
+            }
             if (user.role === 'admin') {
-              console.log('🚫 Admin detected using user login - blocking');
               return done(null, false, { message: 'use_admin_login' });
             }
             user.lastLoginAt = new Date();
@@ -44,7 +41,6 @@ if (GOOGLE_CLIENT_ID && GOOGLE_CLIENT_SECRET) {
             return done(null, user);
           }
 
-          // REGISTER FLOW: User must NOT exist, creates as regular user only
           if (state === 'register') {
             if (user) {
               return done(null, false, { message: 'account_exists' });
@@ -55,13 +51,12 @@ if (GOOGLE_CLIENT_ID && GOOGLE_CLIENT_SECRET) {
               authProvider: 'google',
               providerId: profile.id,
               password: null,
-              role: 'user', // Always create as user, never admin
+              role: 'user',
+              status: 'active',
             });
             return done(null, user);
           }
 
-
-          // FALLBACK: No state provided (shouldn't happen)
           return done(new Error('Invalid OAuth state'), null);
         } catch (err) {
           return done(err, null);

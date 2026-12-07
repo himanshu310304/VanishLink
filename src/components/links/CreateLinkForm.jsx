@@ -82,6 +82,13 @@ export const CreateLinkForm = ({ onSuccess }) => {
     onOneTimeComplete: false,
   });
 
+  const [defaultPolicy, setDefaultPolicy] = useState({
+    showPreview: false,
+    collection: 'General',
+    maxClicks: 0,
+    isOneTime: false,
+  });
+
   // 🧠 Safety scanner state
   const [safety, setSafety] = useState(null);
   const [safetyLoading, setSafetyLoading] = useState(false);
@@ -89,6 +96,33 @@ export const CreateLinkForm = ({ onSuccess }) => {
   // 🔍 Similar links state
   const [similarLinks, setSimilarLinks] = useState([]);
   const [similarLoading, setSimilarLoading] = useState(false);
+
+  useEffect(() => {
+    if (!user) return;
+    let active = true;
+    api
+      .get('/settings')
+      .then((res) => {
+        if (!active) return;
+        const d = res.data?.defaultSettings;
+        if (!d) return;
+        const nextDefaults = {
+          showPreview: Boolean(d.showPreview),
+          collection: d.collection || 'General',
+          isOneTime: Boolean(d.isOneTime),
+          maxClicks: d.isOneTime ? 1 : Number(d.maxClicks) || 0,
+        };
+        setDefaultPolicy(nextDefaults);
+        setForm((prev) => ({
+          ...prev,
+          ...nextDefaults,
+        }));
+      })
+      .catch(() => {});
+    return () => {
+      active = false;
+    };
+  }, [user]);
 
   /* --------------------------
      SAFETY SCAN
@@ -101,7 +135,7 @@ export const CreateLinkForm = ({ onSuccess }) => {
       return;
     }
 
-    if (!url.startsWith('http://') && !url.startsWith('https://')) {
+    if (!/^https?:\/\//i.test(url)) {
       toast.error('URL must start with http:// or https://');
       return;
     }
@@ -134,7 +168,7 @@ export const CreateLinkForm = ({ onSuccess }) => {
     }
 
     // Only check when a proper URL is there
-    if (!url.startsWith('http://') && !url.startsWith('https://')) {
+    if (!user || !/^https?:\/\//i.test(url)) {
       setSimilarLinks([]);
       return;
     }
@@ -148,7 +182,6 @@ export const CreateLinkForm = ({ onSuccess }) => {
             url,
             title: (form.title || '').trim(),
             metaDescription: (form.metaDescription || '').trim(),
-            ownerEmail: user?.email || undefined, // so backend can exclude own links
           },
         });
 
@@ -162,7 +195,7 @@ export const CreateLinkForm = ({ onSuccess }) => {
     }, 600); // debounce
 
     return () => clearTimeout(timeout);
-  }, [form.url, form.title, form.metaDescription, user?.email]);
+  }, [form.url, form.title, form.metaDescription, user]);
 
   /* --------------------------
      CREATE LINK SUBMIT
@@ -175,12 +208,13 @@ export const CreateLinkForm = ({ onSuccess }) => {
       return;
     }
 
-    if (
-      form.url &&
-      !form.url.startsWith('http://') &&
-      !form.url.startsWith('https://')
-    ) {
+    if (!/^https?:\/\//i.test(form.url.trim())) {
       toast.error('URL must start with http:// or https://');
+      return;
+    }
+
+    if (form.isRecipientBound && form.allowedVerificationMethods.length === 0) {
+      toast.error('Select at least one verification method for Zero-Trust links');
       return;
     }
 
@@ -253,21 +287,20 @@ export const CreateLinkForm = ({ onSuccess }) => {
 
       // Payload that matches backend POST /api/links
       const payload = {
-        targetUrl: form.url, // backend uses targetUrl
+        targetUrl: form.url.trim(), // backend uses targetUrl
         slug: form.slug || undefined,
-        title: form.title || form.url,
+        title: form.title || form.url.trim(),
         metaDescription: form.metaDescription || undefined,
         creatorName:
           form.creatorName || user?.name || user?.email || 'Anonymous',
         password: form.password || undefined,
         isOneTime: form.isOneTime,
         maxClicks: normalizedMaxClicks,
-        expiresAt: form.expiresAt || undefined,
+        expiresAt: form.expiresAt ? new Date(form.expiresAt).toISOString() : undefined,
         showPreview: form.showPreview,
         collection: form.collection,
-        scheduleStart: form.scheduleStart || undefined,
+        scheduleStart: form.scheduleStart ? new Date(form.scheduleStart).toISOString() : undefined,
         visibility: form.visibility,
-        ownerEmail: user?.email || null,
         isRecipientBound: form.isRecipientBound,
         allowedVerificationMethods: form.allowedVerificationMethods,
         ...(conditionalRedirect ? { conditionalRedirect } : {}),
@@ -283,7 +316,7 @@ export const CreateLinkForm = ({ onSuccess }) => {
 
       toast.success('Link encrypted & armed.');
 
-      // Reset form
+      // Reset form cleanly preserving loaded defaults
       setForm({
         url: '',
         slug: '',
@@ -291,11 +324,11 @@ export const CreateLinkForm = ({ onSuccess }) => {
         metaDescription: '',
         creatorName: '',
         password: '',
-        isOneTime: false,
-        maxClicks: 0,
+        isOneTime: defaultPolicy.isOneTime,
+        maxClicks: defaultPolicy.maxClicks,
         expiresAt: '',
-        showPreview: false,
-        collection: 'General',
+        showPreview: defaultPolicy.showPreview,
+        collection: defaultPolicy.collection,
         scheduleStart: '',
         visibility: 'public',
         isRecipientBound: false,
@@ -825,7 +858,7 @@ export const CreateLinkForm = ({ onSuccess }) => {
                 />
               </div>
               <p className="text-[10px] text-slate-500">
-                Link will remain a &quot;404&quot; until this time.
+                Visitors will receive a &quot;403 Not Active Yet&quot; status until this activation time.
               </p>
             </div>
 
@@ -1157,9 +1190,9 @@ export const CreateLinkForm = ({ onSuccess }) => {
                       onChange={(e) => setWebhookSecret(e.target.value)}
                     />
                     <p className="text-[11px] text-slate-500">
-                      Sent as{' '}
-                      <code className="font-mono">x-vanishlink-secret</code>{' '}
-                      header so your server can verify the request.
+                      Signed via HMAC-SHA256 in{' '}
+                      <code className="font-mono">X-VanishLink-Signature</code>{' '}
+                      header so your server can verify requests without exposing the secret.
                     </p>
                   </div>
 
@@ -1245,310 +1278,3 @@ export const CreateLinkForm = ({ onSuccess }) => {
   );
 };
 
-
-
-
-/* ===========================
-   EDIT LINK FORM
-   =========================== */
-
-export const EditLinkForm = ({ link, onSuccess }) => {
-  const [loading, setLoading] = useState(false);
-  const [activeTab, setActiveTab] = useState('basic');
-
-  const [form, setForm] = useState({
-    title: link.title || '',
-    targetUrl: link.targetUrl || '',
-    metaDescription: link.metaDescription || '',
-    creatorName: link.creatorName || '',
-    password: '',
-    isOneTime: link.isOneTime || false,
-    maxClicks: link.maxClicks || 0,
-    expiresAt: link.expiresAt ? link.expiresAt.slice(0, 16) : '',
-    showPreview: link.showPreview || false,
-    collection: link.collection || 'General',
-    visibility: link.visibility || 'public',
-  });
-
-  const handleSubmit = async (e) => {
-    e.preventDefault();
-
-    if (!form.title.trim()) {
-      toast.error('Title is required');
-      return;
-    }
-
-    if (!form.targetUrl.trim()) {
-      toast.error('Target URL is required');
-      return;
-    }
-
-    if (
-      form.targetUrl &&
-      !form.targetUrl.startsWith('http://') &&
-      !form.targetUrl.startsWith('https://')
-    ) {
-      toast.error('URL must start with http:// or https://');
-      return;
-    }
-
-    setLoading(true);
-
-    try {
-      const payload = {
-        title: form.title,
-        targetUrl: form.targetUrl,
-        metaDescription: form.metaDescription || undefined,
-        creatorName: form.creatorName || undefined,
-        password: form.password || undefined,
-        isOneTime: form.isOneTime,
-        maxClicks: form.isOneTime ? 1 : form.maxClicks,
-        expiresAt: form.expiresAt || undefined,
-        showPreview: form.showPreview,
-        collection: form.collection,
-        visibility: form.visibility,
-      };
-
-      Object.keys(payload).forEach((key) => {
-        if (payload[key] === undefined) delete payload[key];
-      });
-
-      const response = await api.put(`/links/${link._id}`, payload);
-      toast.success('Link updated successfully!');
-
-      if (onSuccess) onSuccess(response.data);
-    } catch (error) {
-      console.error('Link update error:', error);
-      const errorMsg =
-        error.response?.data?.message ||
-        error.message ||
-        'Failed to update link';
-      toast.error(errorMsg);
-    } finally {
-      setLoading(false);
-    }
-  };
-
-  return (
-    <div className="space-y-4">
-      <div className="flex border-b border-slate-200 dark:border-slate-800 mb-4">
-        {['basic', 'security', 'advanced'].map((tab) => (
-          <button
-            key={tab}
-            onClick={() => setActiveTab(tab)}
-            className={`px-4 py-2 text-sm font-medium capitalize transition-colors ${activeTab === tab
-                ? 'text-emerald-500 border-b-2 border-emerald-500'
-                : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
-              }`}
-          >
-            {tab}
-          </button>
-        ))}
-      </div>
-
-      <form onSubmit={handleSubmit} className="space-y-4">
-        {/* BASIC TAB */}
-        {activeTab === 'basic' && (
-          <div className="space-y-4 animate-in fade-in slide-in-from-left-4">
-            <Input
-              label="Link Title"
-              placeholder="Operation Blackbriar"
-              value={form.title}
-              onChange={(e) => setForm({ ...form, title: e.target.value })}
-              required
-            />
-
-            <Input
-              label="Target URL"
-              placeholder="https://target-website.com"
-              value={form.targetUrl}
-              onChange={(e) =>
-                setForm({ ...form, targetUrl: e.target.value })
-              }
-              required
-            />
-
-            <div>
-              <label className="block text-sm font-semibold text-slate-800 dark:text-slate-200 mb-2">
-                Description (Optional)
-              </label>
-              <textarea
-                className="w-full bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-lg px-3 py-2 text-xs text-slate-100 focus:outline-none focus:border-emerald-500 min-h-[70px]"
-                placeholder="Short description for this link"
-                value={form.metaDescription}
-                onChange={(e) =>
-                  setForm({ ...form, metaDescription: e.target.value })
-                }
-              />
-            </div>
-
-            <Input
-              label="Creator Name (Optional)"
-              placeholder="Your name or team"
-              value={form.creatorName}
-              onChange={(e) =>
-                setForm({ ...form, creatorName: e.target.value })
-              }
-              icon={<User className="w-4 h-4" />}
-            />
-
-            <div className="relative">
-              <label className="block text-sm font-semibold text-slate-800 dark:text-slate-200 mb-2">
-                Collection
-              </label>
-              <div className="relative">
-                <Tag className="absolute left-3 top-1/2 -translate-y-1/2 w-4 h-4 text-slate-500" />
-                <select
-                  className="w-full bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-lg px-10 py-2.5 text-slate-800 dark:text-slate-200 focus:outline-none focus:border-emerald-500 appearance-none"
-                  value={form.collection}
-                  onChange={(e) =>
-                    setForm({ ...form, collection: e.target.value })
-                  }
-                >
-                  <option value="General">General</option>
-                  <option value="Intel">Intel</option>
-                  <option value="Personal">Personal</option>
-                </select>
-              </div>
-            </div>
-
-          </div>
-        )}
-
-        {/* SECURITY TAB */}
-        {activeTab === 'security' && (
-          <div className="space-y-4 animate-in fade-in slide-in-from-right-4">
-            {/* Visibility */}
-            <div className="relative">
-              <label className="block text-sm font-semibold text-slate-800 dark:text-slate-200 mb-2">
-                Visibility
-              </label>
-              <select
-                className="w-full bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-lg px-3 py-2.5 text-slate-800 dark:text-slate-200 focus:outline-none focus:border-emerald-500 text-sm"
-                value={form.visibility}
-                onChange={(e) =>
-                  setForm({ ...form, visibility: e.target.value })
-                }
-              >
-                <option value="public">
-                  Public – can be suggested to other users
-                </option>
-                <option value="private">
-                  Private – only you can access it
-                </option>
-              </select>
-            </div>
-
-            <Input
-              label="Password Protection"
-              type="password"
-              placeholder="Leave empty for public access"
-              value={form.password}
-              onChange={(e) => setForm({ ...form, password: e.target.value })}
-              icon={<Lock className="w-4 h-4" />}
-            />
-
-            <div className="p-4 bg-white dark:bg-slate-900/50 border border-slate-200 dark:border-slate-800 rounded-lg space-y-4">
-              <h4 className="text-sm font-medium text-slate-900 dark:text-white flex items-center gap-2">
-                <Flame className="w-4 h-4 text-orange-500" /> Destruction Rules
-              </h4>
-
-              <div className="flex items-center justify-between">
-                <span className="text-sm text-slate-600 dark:text-slate-400">
-                  Burn after reading (1 view)
-                </span>
-                <input
-                  type="checkbox"
-                  className="accent-emerald-500 w-4 h-4"
-                  checked={form.isOneTime}
-                  onChange={(e) =>
-                    setForm({
-                      ...form,
-                      isOneTime: e.target.checked,
-                      maxClicks: e.target.checked ? 1 : 0,
-                    })
-                  }
-                />
-              </div>
-
-              {!form.isOneTime && (
-                <div className="space-y-2">
-                  <label className="block text-sm font-semibold text-slate-800 dark:text-slate-200 mb-2">
-                    Max Access Count (0 = unlimited)
-                  </label>
-                  <input
-                    type="number"
-                    className="w-full bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded px-3 py-2 text-slate-900 dark:text-white text-sm"
-                    placeholder="0"
-                    value={form.maxClicks === 0 ? '' : form.maxClicks}
-                    onChange={(e) =>
-                      setForm({
-                        ...form,
-                        maxClicks: e.target.value === '' ? 0 : parseInt(e.target.value, 10),
-                      })
-                    }
-                  />
-                </div>
-              )}
-
-              <div className="space-y-2">
-                <label className="block text-sm font-semibold text-slate-800 dark:text-slate-200 mb-2">
-                  Self-Destruct Date
-                </label>
-                <div className="relative">
-                  <Clock className="absolute left-3 top-1/2 -translate-y-1/2 w-4 h-4 text-slate-500" />
-                  <input
-                    type="datetime-local"
-                    className="w-full bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded px-10 py-2 text-slate-900 dark:text-white text-sm [&::-webkit-calendar-picker-indicator]:invert"
-                    value={form.expiresAt}
-                    onChange={(e) =>
-                      setForm({ ...form, expiresAt: e.target.value })
-                    }
-                  />
-                </div>
-              </div>
-            </div>
-          </div>
-        )}
-
-        {/* ADVANCED TAB */}
-        {activeTab === 'advanced' && (
-          <div className="space-y-4 animate-in fade-in slide-in-from-right-4">
-            <div
-              className="p-4 border border-slate-200 dark:border-slate-800 rounded-lg flex items-start gap-3 bg-white dark:bg-slate-900/30 hover:border-emerald-500/50 transition-colors cursor-pointer"
-              onClick={() =>
-                setForm({ ...form, showPreview: !form.showPreview })
-              }
-            >
-              <div
-                className={`mt-1 w-5 h-5 rounded border flex items-center justify-center ${form.showPreview
-                    ? 'bg-emerald-500 border-emerald-500'
-                    : 'border-slate-600'
-                  }`}
-              >
-                {form.showPreview && (
-                  <Eye className="w-3 h-3 text-slate-950" />
-                )}
-              </div>
-              <div>
-                <h4 className="text-sm font-medium text-slate-900 dark:text-white">
-                  Safe Preview Mode
-                </h4>
-                <p className="text-xs text-slate-600 dark:text-slate-400 mt-1">
-                  Show a &quot;Proceed with Caution&quot; page before
-                  redirecting.
-                </p>
-              </div>
-            </div>
-          </div>
-        )}
-
-        <div className="pt-4 border-t border-slate-200 dark:border-slate-800 flex gap-2">
-          <Button type="submit" isLoading={loading} className="flex-1">
-            {loading ? 'Updating...' : 'Update Link'}
-          </Button>
-        </div>
-      </form>
-    </div>
-  );
-};

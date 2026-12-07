@@ -10,6 +10,8 @@ import api from '../../services/api';
 
 const AdminLogin = () => {
   const [formData, setFormData] = useState({ email: '', password: '' });
+  const [twoFactorState, setTwoFactorState] = useState(null);
+  const [twoFactorCode, setTwoFactorCode] = useState('');
   const [loading, setLoading] = useState(false);
   const [errorMessage, setErrorMessage] = useState('');
   const [searchParams] = useSearchParams();
@@ -22,16 +24,53 @@ const AdminLogin = () => {
     if (error === 'no_account') {
       setErrorMessage('⚠️ No admin account found. Access denied.');
       toast.error('No admin account found. Access denied.');
-
+    } else if (error === 'account_banned') {
+      setErrorMessage('🚫 Your account has been banned. Contact support.');
+      toast.error('Your account has been banned.');
     } else if (error === 'oauth_failed') {
       setErrorMessage('❌ Authentication failed. Access denied.');
       toast.error('Authentication failed. Access denied.');
     }
   }, [searchParams]);
 
+  const completeAdminSession = (user, token) => {
+    if (user.role !== 'admin') {
+      const message = '🚫 ACCESS DENIED: Insufficient privileges (lacks admin privileges)';
+      setErrorMessage(message);
+      toast.error('ACCESS DENIED: Insufficient privileges');
+      return;
+    }
+    login(user, token);
+    toast.success(`Root access granted. Welcome, ${user.name}`);
+    navigate('/admin');
+  };
+
   const handleSubmit = async (e) => {
     e.preventDefault();
     setErrorMessage(''); // Clear previous errors
+
+    if (twoFactorState) {
+      if (!twoFactorCode.trim()) {
+        setErrorMessage('⚠️ Verification code required');
+        toast.error('Verification code required');
+        return;
+      }
+      setLoading(true);
+      try {
+        const res = await api.post('/auth/login/verify-2fa', {
+          email: twoFactorState.email,
+          code: twoFactorCode.trim(),
+        });
+        completeAdminSession(res.data.user, res.data.token);
+      } catch (err) {
+        const message = err.response?.data?.message || 'Two-factor verification failed';
+        setErrorMessage('❌ ' + message);
+        toast.error(message);
+      } finally {
+        setLoading(false);
+      }
+      return;
+    }
 
     if (!formData.email || !formData.password) {
       const message = '⚠️ Access credentials required';
@@ -47,20 +86,16 @@ const AdminLogin = () => {
         password: formData.password,
       });
 
-      const { token, user } = res.data;
-
-      // Verify admin role
-      if (user.role !== 'admin') {
-        const message = '🚫 ACCESS DENIED: Insufficient privileges';
-        setErrorMessage(message);
-        toast.error('ACCESS DENIED: Insufficient privileges');
-        setLoading(false);
+      if (res.data?.requiresTwoFactor) {
+        setTwoFactorState({
+          email: res.data.email || formData.email,
+          devCode: import.meta.env.DEV ? res.data.devCode : undefined,
+        });
+        toast.success(res.data.message || 'Verification code sent.');
         return;
       }
 
-      login(user, token);
-      toast.success(`Root access granted. Welcome, ${user.name}`);
-      navigate('/admin');
+      completeAdminSession(res.data.user, res.data.token);
     } catch (err) {
       const message = err.response?.data?.message || 'Authentication failed';
       setErrorMessage('❌ ' + message);
@@ -129,46 +164,85 @@ const AdminLogin = () => {
         )}
 
         <form onSubmit={handleSubmit} className="space-y-5">
-          <div>
-            <label className="block text-xs font-mono text-red-400/80 mb-2 uppercase tracking-wider">
-              Admin Email
-            </label>
-            <Input
-              type="email"
-              placeholder="root@vanishlink.sys"
-              value={formData.email}
-              onChange={(e) => setFormData({ ...formData, email: e.target.value })}
-              className="font-mono bg-slate-50 dark:bg-black/50 border-red-200 dark:border-red-900/50 text-red-100 placeholder:text-slate-600"
-              required
-            />
-          </div>
-
-          <div>
-            <div className="flex items-center justify-between mb-2">
-              <label className="block text-xs font-mono text-red-400/80 uppercase tracking-wider">
-                Admin Password
-              </label>
-              <Link to="/admin/forgot-password" className="text-[10px] text-red-500 hover:text-red-400 font-mono">
-                Forgot Password?
-              </Link>
+          {twoFactorState ? (
+            <div className="space-y-4">
+              <div className="rounded-xl bg-red-950/40 border border-red-700/50 p-3 text-xs text-red-200 font-mono">
+                Enter 2FA OTP dispatched to <span className="font-bold">{twoFactorState.email}</span>.
+                {twoFactorState.devCode && (
+                  <p className="mt-1">Dev OTP: {twoFactorState.devCode}</p>
+                )}
+              </div>
+              <Input
+                type="text"
+                inputMode="numeric"
+                placeholder="6-digit OTP"
+                value={twoFactorCode}
+                onChange={(e) => setTwoFactorCode(e.target.value)}
+                className="font-mono bg-slate-50 dark:bg-black/50 border-red-200 dark:border-red-900/50 text-red-100 placeholder:text-slate-600"
+                required
+              />
+              <Button
+                type="submit"
+                isLoading={loading}
+                className="w-full bg-red-600 hover:bg-red-700 text-white font-mono uppercase tracking-wider"
+              >
+                {loading ? 'Verifying...' : 'Verify OTP & Grant Access'}
+              </Button>
+              <button
+                type="button"
+                onClick={() => {
+                  setTwoFactorState(null);
+                  setTwoFactorCode('');
+                }}
+                className="w-full text-xs text-slate-400 hover:text-red-300 font-mono"
+              >
+                ← Back to Admin Credentials
+              </button>
             </div>
-            <Input
-              type="password"
-              placeholder="Your personal password"
-              value={formData.password}
-              onChange={(e) => setFormData({ ...formData, password: e.target.value })}
-              className="font-mono bg-slate-50 dark:bg-black/50 border-red-200 dark:border-red-900/50 text-red-100 placeholder:text-slate-600"
-              required
-            />
-          </div>
+          ) : (
+            <>
+              <div>
+                <label className="block text-xs font-mono text-red-400/80 mb-2 uppercase tracking-wider">
+                  Admin Email
+                </label>
+                <Input
+                  type="email"
+                  placeholder="root@vanishlink.sys"
+                  value={formData.email}
+                  onChange={(e) => setFormData({ ...formData, email: e.target.value })}
+                  className="font-mono bg-slate-50 dark:bg-black/50 border-red-200 dark:border-red-900/50 text-red-100 placeholder:text-slate-600"
+                  required
+                />
+              </div>
 
-          <Button 
-            type="submit" 
-            isLoading={loading}
-            className="w-full bg-red-600 hover:bg-red-700 text-white font-mono uppercase tracking-wider"
-          >
-            {loading ? 'Authenticating...' : 'Grant Access'}
-          </Button>
+              <div>
+                <div className="flex items-center justify-between mb-2">
+                  <label className="block text-xs font-mono text-red-400/80 uppercase tracking-wider">
+                    Admin Password
+                  </label>
+                  <Link to="/admin/forgot-password" className="text-[10px] text-red-500 hover:text-red-400 font-mono">
+                    Forgot Password?
+                  </Link>
+                </div>
+                <Input
+                  type="password"
+                  placeholder="Your personal password"
+                  value={formData.password}
+                  onChange={(e) => setFormData({ ...formData, password: e.target.value })}
+                  className="font-mono bg-slate-50 dark:bg-black/50 border-red-200 dark:border-red-900/50 text-red-100 placeholder:text-slate-600"
+                  required
+                />
+              </div>
+
+              <Button 
+                type="submit" 
+                isLoading={loading}
+                className="w-full bg-red-600 hover:bg-red-700 text-white font-mono uppercase tracking-wider"
+              >
+                {loading ? 'Authenticating...' : 'Grant Access'}
+              </Button>
+            </>
+          )}
         </form>
 
 

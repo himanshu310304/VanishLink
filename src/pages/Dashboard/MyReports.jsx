@@ -184,7 +184,11 @@ export default function MyReports() {
                         </p>
                       )}
                       <p className="text-xs text-slate-500 mt-2">
-                        Reviewed by {report.reviewedBy} • {new Date(report.reviewedAt).toLocaleString()}
+                        Reviewed by{' '}
+                        {typeof report.reviewedBy === 'object'
+                          ? report.reviewedBy.name || report.reviewedBy.email || 'Admin'
+                          : report.reviewedBy}{' '}
+                        • {new Date(report.reviewedAt).toLocaleString()}
                       </p>
                     </div>
                   )}

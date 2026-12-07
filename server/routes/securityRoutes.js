@@ -1,6 +1,5 @@
 // server/routes/securityRoutes.js
 const express = require('express');
-// 🔁 use the same heuristic scanner used in index.js
 const { basicUrlSafetyCheck } = require('../scripts/urlSafety');
 
 const router = express.Router();
@@ -8,21 +7,18 @@ const router = express.Router();
 /**
  * POST /api/security/scan-url
  * Body can be: { url } OR { targetUrl } OR { link }
- * Returns: { score, verdict, reasons, flagRecommended, hostname }
  */
 router.post('/scan-url', (req, res) => {
   try {
-    let { url, targetUrl, link } = req.body || {};
+    const { url, targetUrl, link } = req.body || {};
+    const finalUrl = String(url || targetUrl || link || '').trim();
 
-    console.log('[/security/scan-url] raw body:', req.body);
+    if (!finalUrl) {
+      return res.status(400).json({ message: 'url is required' });
+    }
 
-    const finalUrl = (url || targetUrl || link || '').trim();
-
-    if (!finalUrl || typeof finalUrl !== 'string') {
-      console.log('[/security/scan-url] missing url in body');
-      return res
-        .status(400)
-        .json({ message: 'security-scan: url is required' }); // 👈 UNIQUE MESSAGE
+    if (finalUrl.length > 2048) {
+      return res.status(400).json({ message: 'URL exceeds maximum length of 2048 characters' });
     }
 
     const result = basicUrlSafetyCheck(finalUrl);

@@ -1,15 +1,15 @@
 {
   "dataset": {
-    "totalLinks": 10099,
-    "totalAnalyticsEvents": 132823
+    "totalLinks": 10000,
+    "totalAnalyticsEvents": 20000
   },
   "query1_links_by_owner": {
     "query": "{ ownerEmail: targetEmail }, sort: { createdAt: -1 }",
     "baseline": {
       "stage": "SORT",
-      "totalDocsExamined": 10099,
+      "totalDocsExamined": 10000,
       "totalKeysExamined": 0,
-      "executionTimeMillis": 4,
+      "executionTimeMillis": 1,
       "nReturned": 100
     },
     "optimized": {
@@ -17,7 +17,7 @@
       "stage": "FETCH",
       "totalDocsExamined": 100,
       "totalKeysExamined": 100,
-      "executionTimeMillis": 1,
+      "executionTimeMillis": 0,
       "nReturned": 100
     }
   },
@@ -25,9 +25,9 @@
     "query": "{ link: { $in: [ids] }, createdAt: { $gte: 7days } }",
     "baseline": {
       "stage": "COLLSCAN",
-      "totalDocsExamined": 132823,
+      "totalDocsExamined": 20000,
       "totalKeysExamined": 0,
-      "executionTimeMillis": 25,
+      "executionTimeMillis": 3,
       "nReturned": 400
     },
     "optimized": {

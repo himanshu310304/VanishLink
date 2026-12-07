@@ -74,8 +74,8 @@ async function runIndexBenchmark() {
   console.log('Seeding complete. Starting baseline query analysis (WITHOUT INDEXES)...');
 
   // Ensure test indexes do not exist yet
-  try { await linksCol.dropIndex('ownerEmail_1_createdAt_-1'); } catch (e) {}
-  try { await analyticsCol.dropIndex('link_1_createdAt_-1'); } catch (e) {}
+  try { await linksCol.dropIndex('ownerEmail_1_createdAt_-1'); } catch { /* index not present */ }
+  try { await analyticsCol.dropIndex('link_1_createdAt_-1'); } catch { /* index not present */ }
 
   // 1. Measure Query 1: User links dashboard query: { ownerEmail: targetEmail }, sort: { createdAt: -1 }
   const baselineQuery1 = await linksCol

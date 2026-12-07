@@ -13,13 +13,18 @@ lerna-debug.log*
 # Dependencies
 # ----------------------------------
 node_modules/
+server/node_modules/
 
 # ----------------------------------
-# Build output
+# Build & Test output
 # ----------------------------------
 dist/
 dist-ssr/
 build/
+coverage/
+server/coverage/
+playwright-report/
+test-results/
 
 # ----------------------------------
 # Environment Variables (VERY IMPORTANT)
@@ -27,8 +32,12 @@ build/
 # ----------------------------------
 .env
 *.env
+.env.*
+!.env.example
 server/.env
 server/*.env
+server/.env.*
+!server/.env.example
 
 # ----------------------------------
 # VSCode & Editor Files
@@ -46,7 +55,31 @@ server/*.env
 # System Files
 # ----------------------------------
 .DS_Store
+._*
 Thumbs.db
+
+# ----------------------------------
+# Credentials, Keys & Database Dumps
+# ----------------------------------
+*.pem
+*.key
+*.p12
+*.crt
+*.dump
+*.bson
+*.archive
+dump/
+
+# ----------------------------------
+# Temporary & Cache Files
+# ----------------------------------
+*.tmp
+*.bak
+*~
+tmp/
+.eslintcache
+.vite/
+.vitest-cache/
 
 # ----------------------------------
 # Optional: Generated Images / temp

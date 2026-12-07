@@ -1,4 +1,4 @@
-import { useState, useEffect } from 'react';
+import { useState, useEffect, useCallback } from 'react';
 import { Shield, Flag, CheckCircle, XCircle, Trash2, Ban, AlertTriangle } from 'lucide-react';
 import { Card } from '../../components/ui/Card';
 import { Button } from '../../components/ui/Button';
@@ -20,21 +20,16 @@ export default function Moderation() {
   const [reviewingId, setReviewingId] = useState(null);
   const [reviewNotes, setReviewNotes] = useState('');
 
-  useEffect(() => {
-    fetchReports();
-    fetchStats();
-  }, [filters, pagination.page]);
-
-  const fetchStats = async () => {
+  const fetchStats = useCallback(async () => {
     try {
       const response = await api.get('/moderation/stats');
       setStats(response.data);
     } catch (error) {
       console.error('Failed to fetch stats:', error);
     }
-  };
+  }, []);
 
-  const fetchReports = async () => {
+  const fetchReports = useCallback(async () => {
     try {
       setLoading(true);
       const params = new URLSearchParams({
@@ -42,16 +37,21 @@ export default function Moderation() {
         limit: 20,
         ...filters
       });
-      
+
       const response = await api.get(`/moderation/reports?${params}`);
       setReports(response.data.reports);
       setPagination(response.data.pagination);
     } catch (error) {
-      toast.error('Failed to load reports');
+      toast.error(error?.response?.data?.message || 'Failed to load reports');
     } finally {
       setLoading(false);
     }
-  };
+  }, [filters, pagination.page]);
+
+  useEffect(() => {
+    fetchReports();
+    fetchStats();
+  }, [fetchReports, fetchStats]);
 
   const handleReview = async (reportId, status, actionTaken) => {
     try {
@@ -60,17 +60,17 @@ export default function Moderation() {
         actionTaken,
         reviewNotes
       });
-      
+
       toast.success(`Report ${status.toLowerCase()}`, {
         style: { background: '#10b981', color: 'white' }
       });
-      
+
       setReviewingId(null);
       setReviewNotes('');
       fetchReports();
       fetchStats();
     } catch (error) {
-      toast.error('Failed to review report');
+      toast.error(error?.response?.data?.message || 'Failed to review report');
     }
   };
 
@@ -95,7 +95,7 @@ export default function Moderation() {
       fetchReports();
       fetchStats();
     } catch (error) {
-      toast.error('Failed to perform bulk action');
+      toast.error(error?.response?.data?.message || 'Failed to perform bulk action');
     }
   };
 
@@ -346,9 +346,9 @@ export default function Moderation() {
                             <div className="text-slate-900 dark:text-white">
                               <span className="font-semibold">Link:</span>{' '}
                               <span className="text-purple-400">/{report.linkId?.slug}</span>
-                              {report.linkId?.originalUrl && (
+                              {report.linkId?.targetUrl && (
                                 <span className="text-gray-400 ml-2">
-                                  → {report.linkId.originalUrl.substring(0, 50)}...
+                                  → {report.linkId.targetUrl.substring(0, 50)}...
                                 </span>
                               )}
                             </div>

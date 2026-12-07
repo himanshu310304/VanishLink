@@ -1,84 +1,126 @@
 import React, { useState, useEffect } from 'react';
-import { useParams } from 'react-router-dom';
-import { Loader2, ShieldAlert, Lock, Eye } from 'lucide-react';
+import { useParams, Link } from 'react-router-dom';
+import { Loader2, ShieldAlert, Lock, Eye, Ban } from 'lucide-react';
 import { Button } from '../../components/ui/Button';
 import { Input } from '../../components/ui/Input';
 import { Card } from '../../components/ui/Card';
 import { ReportLinkButton } from '../../components/links/ReportLinkButton';
+import { useAuth } from '../../hooks/useAuth';
 import api from '../../services/api';
 
 const API_BASE = import.meta.env.VITE_API_URL || 'http://localhost:5050/api';
-// remove trailing /api to get backend root
 const REDIRECT_BASE = API_BASE.replace(/\/api\/?$/, '');
+
+function buildRedirectUrl(slug, { confirm = false, unlockToken = '' } = {}) {
+  const params = new URLSearchParams();
+  if (confirm) params.set('confirm', '1');
+  if (unlockToken) params.set('unlockToken', unlockToken);
+  const qs = params.toString();
+  return `${REDIRECT_BASE}/r/${encodeURIComponent(slug)}${qs ? `?${qs}` : ''}`;
+}
 
 const RedirectHandler = () => {
   const { slug } = useParams();
+  const auth = useAuth();
+  const user = auth?.user || null;
 
-  const [status, setStatus] = useState('loading'); // loading | redirect | not_found | expired | scheduled | password | preview | error
+  // loading | redirect | not_found | expired | scheduled | blocked | password | preview | error
+  const [status, setStatus] = useState('loading');
   const [linkData, setLinkData] = useState(null);
   const [reason, setReason] = useState('');
   const [startsAt, setStartsAt] = useState(null);
 
   const [passwordInput, setPasswordInput] = useState('');
   const [passwordError, setPasswordError] = useState('');
+  const [unlocking, setUnlocking] = useState(false);
+  const [unlockToken, setUnlockToken] = useState('');
 
   useEffect(() => {
+    let isMounted = true;
+
     const fetchLink = async () => {
       try {
         setStatus('loading');
-
         const res = await api.get(`/links/${slug}`);
+        if (!isMounted) return;
 
-        // backend might return 200 with status field
         if (res.data.status === 'not_found') {
           setStatus('not_found');
           return;
         }
-
         if (res.data.status === 'expired') {
           setStatus('expired');
           setReason(res.data.reason || 'Link has self-destructed.');
           return;
         }
-
+        if (res.data.status === 'blocked') {
+          setStatus('blocked');
+          setReason(res.data.reason || 'This link has been blocked or removed.');
+          return;
+        }
         if (res.data.status === 'scheduled') {
           setStatus('scheduled');
           setReason(res.data.reason || 'Link is not active yet.');
-          if (res.data.startsAt) {
-            setStartsAt(res.data.startsAt);
-          }
+          if (res.data.startsAt) setStartsAt(res.data.startsAt);
           return;
         }
 
         const link = res.data.link;
         setLinkData(link);
 
-        // order: password first, then preview, then direct redirect
-        if (link.password) {
+        if (link?.hasPassword) {
           setStatus('password');
           return;
         }
 
-        if (link.showPreview) {
+        if (link?.showPreview) {
           setStatus('preview');
           return;
         }
 
-        // Otherwise: direct redirect via backend /r/:slug
         setStatus('redirect');
         setTimeout(() => {
-          window.location.href = `${REDIRECT_BASE}/r/${slug}`;
-        }, 800);
+          window.location.href = buildRedirectUrl(slug);
+        }, 600);
       } catch (err) {
+        if (!isMounted) return;
+        const httpStatus = err?.response?.status;
+        const data = err?.response?.data || {};
+        const errStatus = data.status;
+
+        if (httpStatus === 404 || errStatus === 'not_found') {
+          setStatus('not_found');
+          return;
+        }
+        if (httpStatus === 410 || errStatus === 'expired') {
+          setStatus('expired');
+          setReason(data.reason || data.message || 'This link has expired.');
+          return;
+        }
+        if (errStatus === 'scheduled') {
+          setStatus('scheduled');
+          setReason(data.reason || data.message || 'Link is not active yet.');
+          if (data.startsAt) setStartsAt(data.startsAt);
+          return;
+        }
+        if (httpStatus === 403 || errStatus === 'blocked') {
+          setStatus('blocked');
+          setReason(data.reason || data.message || 'This link has been blocked or removed.');
+          return;
+        }
+
         console.error(err);
         setStatus('error');
       }
     };
 
     fetchLink();
+    return () => {
+      isMounted = false;
+    };
   }, [slug]);
 
-  const handlePasswordSubmit = (e) => {
+  const handlePasswordSubmit = async (e) => {
     e.preventDefault();
     if (!linkData) return;
 
@@ -87,33 +129,38 @@ const RedirectHandler = () => {
       return;
     }
 
-    // NOTE: for now, this compares plain text password coming from backend.
-    // In real production, you would hash + verify on the server.
-    if (passwordInput === linkData.password) {
+    try {
+      setUnlocking(true);
       setPasswordError('');
+      const res = await api.post(`/links/${slug}/unlock`, {
+        password: passwordInput,
+      });
 
-      // if preview is also enabled, go to preview step next
-      if (linkData.showPreview) {
+      const unlockedLink = res.data.link || linkData;
+      const token = res.data.unlockToken || '';
+      setLinkData(unlockedLink);
+      setUnlockToken(token);
+
+      if (unlockedLink.showPreview) {
         setStatus('preview');
       } else {
         setStatus('redirect');
         setTimeout(() => {
-          window.location.href = `${REDIRECT_BASE}/r/${slug}`;
-        }, 800);
+          window.location.href = buildRedirectUrl(slug, { unlockToken: token });
+        }, 500);
       }
-    } else {
-      setPasswordError('Incorrect password. Try again.');
+    } catch (err) {
+      const msg =
+        err?.response?.data?.message || 'Incorrect password. Try again.';
+      setPasswordError(msg);
+    } finally {
+      setUnlocking(false);
     }
   };
-
-  // -----------------------
-  // RENDER STATES
-  // -----------------------
 
   if (status === 'loading' || status === 'redirect') {
     return (
       <div className="min-h-screen bg-slate-50 dark:bg-slate-950 flex flex-col items-center justify-center text-slate-900 dark:text-white relative">
-        {/* Universal Home Logo */}
         <div className="absolute top-6 left-6 md:top-8 md:left-8 z-50">
           <a href="/" className="flex items-center gap-2 text-emerald-500 font-bold text-xl tracking-tighter group cursor-pointer hover:scale-105 transition-transform">
             <ShieldAlert className="w-6 h-6 fill-emerald-500/20 group-hover:rotate-12 transition-transform duration-500" />
@@ -140,6 +187,22 @@ const RedirectHandler = () => {
           <h1 className="text-2xl font-bold text-slate-900 dark:text-white mb-2">Link Not Found</h1>
           <p className="text-slate-600 dark:text-slate-400">
             This VanishLink link does not exist or was removed.
+          </p>
+        </Card>
+      </div>
+    );
+  }
+
+  if (status === 'blocked') {
+    return (
+      <div className="min-h-screen bg-slate-50 dark:bg-slate-950 flex items-center justify-center p-4">
+        <Card className="max-w-md w-full p-8 text-center border-red-500/30 bg-white dark:bg-slate-900">
+          <div className="w-16 h-16 bg-red-500/10 rounded-full flex items-center justify-center mx-auto mb-6 text-red-500">
+            <Ban className="w-8 h-8" />
+          </div>
+          <h1 className="text-2xl font-bold text-slate-900 dark:text-white mb-2">Access Blocked</h1>
+          <p className="text-slate-600 dark:text-slate-400">
+            {reason || 'This link has been blocked by moderation or requires authorization.'}
           </p>
         </Card>
       </div>
@@ -183,7 +246,6 @@ const RedirectHandler = () => {
     );
   }
 
-  // PASSWORD MODE
   if (status === 'password') {
     return (
       <div className="min-h-screen bg-slate-50 dark:bg-slate-950 flex items-center justify-center p-4">
@@ -211,10 +273,12 @@ const RedirectHandler = () => {
               autoFocus
             />
             {passwordError && (
-              <p className="text-xs text-red-400 text-center">{passwordError}</p>
+              <p className="text-xs text-red-400 text-center" role="alert">
+                {passwordError}
+              </p>
             )}
-            <Button className="mt-2 w-full" type="submit">
-              Unlock
+            <Button className="mt-2 w-full" type="submit" isLoading={unlocking} disabled={unlocking}>
+              {unlocking ? 'Verifying...' : 'Unlock'}
             </Button>
           </form>
         </Card>
@@ -222,7 +286,6 @@ const RedirectHandler = () => {
     );
   }
 
-  // PREVIEW MODE (after password if needed)
   if (status === 'preview' && linkData) {
     return (
       <div className="min-h-screen bg-slate-50 dark:bg-slate-950 flex items-center justify-center p-4">
@@ -240,11 +303,15 @@ const RedirectHandler = () => {
 
           <div className="space-y-3">
             <Button
+              className="w-full"
               onClick={() => {
                 setStatus('redirect');
                 setTimeout(() => {
-                  window.location.href = `${REDIRECT_BASE}/r/${slug}`;
-                }, 800);
+                  window.location.href = buildRedirectUrl(slug, {
+                    confirm: true,
+                    unlockToken,
+                  });
+                }, 500);
               }}
             >
               Proceed to Destination
@@ -255,7 +322,6 @@ const RedirectHandler = () => {
               type="button"
               className="w-full"
               onClick={() => {
-                // simple cancel – user can close tab or go back
                 window.history.back();
               }}
             >
@@ -263,10 +329,16 @@ const RedirectHandler = () => {
             </Button>
 
             <div className="pt-4 border-t border-gray-800 flex justify-center">
-              <ReportLinkButton 
-                linkId={linkData._id} 
-                linkSlug={slug}
-              />
+              {user ? (
+                <ReportLinkButton linkId={linkData._id} linkSlug={slug} />
+              ) : (
+                <Link
+                  to="/login"
+                  className="text-xs text-slate-400 hover:text-emerald-400 underline transition-colors"
+                >
+                  Sign in to report abusive links
+                </Link>
+              )}
             </div>
           </div>
         </Card>
@@ -274,7 +346,6 @@ const RedirectHandler = () => {
     );
   }
 
-  // Error fallback
   if (status === 'error') {
     return (
       <div className="min-h-screen bg-slate-50 dark:bg-slate-950 flex items-center justify-center p-4">

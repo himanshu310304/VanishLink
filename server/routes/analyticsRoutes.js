@@ -1,91 +1,126 @@
 // server/routes/analyticsRoutes.js
 const express = require('express');
+const mongoose = require('mongoose');
 const router = express.Router();
 const Link = require('../models/Link');
 const AnalyticsEvent = require('../models/AnalyticsEvent');
+const SystemSettings = require('../models/SystemSettings');
+const {
+  ACTIVE_LINK_SELECT,
+  countCurrentlyActiveLinks,
+} = require('../services/linkConsumptionService');
 
 // GET /api/analytics
 router.get('/', async (req, res) => {
   try {
-    const now = new Date();
-    const sevenDaysAgo = new Date();
-    sevenDaysAgo.setDate(now.getDate() - 7);
+    const settings = await SystemSettings.getSettings();
+    if (settings && settings.enableAnalytics === false) {
+      return res.status(403).json({ message: 'Analytics collection and reporting is currently disabled by administrator policy.' });
+    }
 
-    // Get user's email from authenticated request
     const userEmail = req.user?.email;
-    if (!userEmail) {
+    const userId = req.user?.sub;
+    if (!userEmail && !userId) {
       return res.status(401).json({ message: 'Unauthorized' });
     }
 
-    // Get only user's links + analytics events for those links
-    const links = await Link.find({ ownerEmail: userEmail });
-    
-    // Get link IDs to filter analytics events
-    const linkIds = links.map(link => link._id);
-    
-    const events = await AnalyticsEvent.find({ 
-      link: { $in: linkIds },
-      createdAt: { $gte: sevenDaysAgo } 
-    });
+    const ownershipQuery = {
+      $or: [
+        ...(userId && mongoose.Types.ObjectId.isValid(userId)
+          ? [{ createdBy: new mongoose.Types.ObjectId(userId) }]
+          : []),
+        ...(userEmail ? [{ ownerEmail: String(userEmail).toLowerCase() }] : []),
+      ],
+    };
 
-    // ----- totals from links -----
+    const now = new Date();
+    const sevenDaysAgo = new Date(now);
+    sevenDaysAgo.setDate(now.getDate() - 7);
+
+    const links = await Link.find(ownershipQuery)
+      .select(ACTIVE_LINK_SELECT)
+      .lean();
+
     let totalClicks = 0;
-    let activeLinks = 0;
+    const linkIds = [];
 
-    links.forEach((link) => {
-      const clicks = link.clicks ?? link.clickCount ?? 0;
-      totalClicks += clicks;
+    for (const link of links) {
+      linkIds.push(link._id);
+      totalClicks += link.clicks ?? 0;
+    }
 
-      const isExpired =
-        link.status === 'expired' ||
-        (link.expiresAt && now > link.expiresAt);
+    const activeLinks = await countCurrentlyActiveLinks(links, now);
 
-      if (!isExpired) {
-        activeLinks += 1;
-      }
-    });
+    if (linkIds.length === 0) {
+      return res.json({
+        total: 0,
+        activeLinks: 0,
+        mobile: 0,
+        topLocation: 'Unknown',
+        timeline: [],
+        geo: [],
+      });
+    }
 
-    // ----- device + geo info from events -----
-    const totalEvents = events.length;
-    let mobileCount = 0;
-    const countryCounts = {};
-    const dayBuckets = {};
+    const [facetResult] = await AnalyticsEvent.aggregate([
+      {
+        $match: {
+          link: { $in: linkIds },
+          createdAt: { $gte: sevenDaysAgo },
+        },
+      },
+      {
+        $facet: {
+          summary: [
+            {
+              $group: {
+                _id: null,
+                totalEvents: { $sum: 1 },
+                mobileCount: {
+                  $sum: { $cond: [{ $eq: ['$deviceType', 'mobile'] }, 1, 0] },
+                },
+              },
+            },
+          ],
+          timeline: [
+            {
+              $group: {
+                _id: { $dateToString: { format: '%Y-%m-%d', date: '$createdAt' } },
+                clicks: { $sum: 1 },
+              },
+            },
+            { $sort: { _id: 1 } },
+          ],
+          geo: [
+            {
+              $group: {
+                _id: { $ifNull: ['$country', 'Unknown'] },
+                clicks: { $sum: 1 },
+              },
+            },
+            { $sort: { clicks: -1 } },
+            { $limit: 50 },
+          ],
+        },
+      },
+    ]);
 
-    events.forEach((ev) => {
-      if (ev.deviceType === 'mobile') mobileCount++;
+    const totalEvents = facetResult?.summary?.[0]?.totalEvents ?? 0;
+    const mobileCount = facetResult?.summary?.[0]?.mobileCount ?? 0;
+    const mobile = totalEvents > 0 ? Math.round((mobileCount / totalEvents) * 100) : 0;
 
-      const country = ev.country || 'Unknown';
-      countryCounts[country] = (countryCounts[country] || 0) + 1;
+    const geo = (facetResult?.geo || []).map((g) => ({
+      country: g._id || 'Unknown',
+      clicks: g.clicks,
+    }));
+    const topLocation = geo.length > 0 ? geo[0].country : 'Unknown';
 
-      const dayKey = ev.createdAt.toISOString().slice(0, 10); // YYYY-MM-DD
-      dayBuckets[dayKey] = (dayBuckets[dayKey] || 0) + 1;
-    });
-
-    const mobile =
-      totalEvents > 0 ? Math.round((mobileCount / totalEvents) * 100) : 0;
-
-    let topLocation = 'Unknown';
-    let topCount = 0;
-    Object.entries(countryCounts).forEach(([country, count]) => {
-      if (count > topCount) {
-        topCount = count;
-        topLocation = country;
-      }
-    });
-
-    const timeline = Object.keys(dayBuckets)
-      .sort()
-      .map((date) => ({
-        date,
-        clicks: dayBuckets[date],
-      }));
-
-    const geo = Object.entries(countryCounts).map(([country, clicks]) => ({
-      country,
-      clicks,
+    const timeline = (facetResult?.timeline || []).map((t) => ({
+      date: t._id,
+      clicks: t.clicks,
     }));
 
-    res.json({
+    return res.json({
       total: totalClicks,
       activeLinks,
       mobile,
@@ -95,7 +130,7 @@ router.get('/', async (req, res) => {
     });
   } catch (err) {
     console.error('Error in GET /api/analytics:', err);
-    res.status(500).json({ message: 'Internal server error' });
+    return res.status(500).json({ message: 'Internal server error' });
   }
 });
 

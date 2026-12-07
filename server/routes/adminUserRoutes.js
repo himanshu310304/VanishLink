@@ -1,20 +1,22 @@
 // server/routes/adminUserRoutes.js
 const express = require('express');
-const AdminUser = require('../models/AdminUser');
-const { auditLogger } = require('../middleware/auditLogger');
+const User = require('../models/User');
+const AuditLog = require('../models/AuditLog');
+const { validateObjectIdParam } = require('../middleware/auth');
+const { escapeRegex } = require('../utils/urlValidator');
+const { validateQueryAllowlist } = require('../middleware/requestSanitizer');
 
 const router = express.Router();
 
-// Role → features mapping (single source of truth)
 const ROLE_DEFINITIONS = [
   {
-    id: 'regular',
+    id: 'user',
     label: 'Regular',
     description: 'Safe default for most users.',
     features: [
       'Create VanishLinks',
       'Basic link analytics',
-      'Join Watch Parties',
+      'Password-protected & scheduled links',
     ],
   },
   {
@@ -25,7 +27,7 @@ const ROLE_DEFINITIONS = [
       'Everything in Regular',
       'Advanced analytics & geo insights',
       'Link collections & favorites',
-      'Instant link shortening',
+      'Zero-Trust recipient sharing',
     ],
   },
   {
@@ -41,165 +43,225 @@ const ROLE_DEFINITIONS = [
   },
 ];
 
-/**
- * GET /api/admin/users
- * Optional query: ?search=...&role=regular|premium|admin&status=active|banned
- */
+const ALLOWED_ROLES = ['user', 'regular', 'premium', 'admin'];
+const ALLOWED_STATUSES = ['active', 'banned'];
+
+function sanitizeAdminUserView(userDoc) {
+  return {
+    _id: userDoc._id,
+    id: userDoc._id,
+    name: userDoc.name,
+    email: userDoc.email,
+    role: userDoc.role === 'regular' ? 'user' : userDoc.role,
+    status: userDoc.status || 'active',
+    lastLoginAt: userDoc.lastLoginAt || null,
+    createdAt: userDoc.createdAt,
+  };
+}
+
+// GET /api/admin/users
 router.get('/', async (req, res) => {
   try {
+    const queryCheck = validateQueryAllowlist(req.query, ['search', 'role', 'status']);
+    if (!queryCheck.valid) {
+      return res.status(400).json({ message: queryCheck.message });
+    }
     const { search = '', role, status } = req.query;
 
     const q = {};
 
-    if (search.trim()) {
-      const regex = new RegExp(search.trim(), 'i');
+    if (typeof search === 'string' && search.trim()) {
+      const regex = new RegExp(escapeRegex(search.trim()), 'i');
       q.$or = [{ name: regex }, { email: regex }];
     }
 
-    if (role && ['regular', 'premium', 'admin'].includes(role)) {
-      q.role = role;
+    if (role !== undefined && role !== '') {
+      if (typeof role !== 'string' || !ALLOWED_ROLES.includes(role)) {
+        return res.status(400).json({ message: 'Invalid role filter' });
+      }
+      if (role === 'user' || role === 'regular') {
+        q.role = { $in: ['user', 'regular'] };
+      } else {
+        q.role = role;
+      }
     }
 
-    if (status && ['active', 'banned'].includes(status)) {
+    if (status !== undefined && status !== '') {
+      if (typeof status !== 'string' || !ALLOWED_STATUSES.includes(status)) {
+        return res.status(400).json({ message: 'Invalid status filter' });
+      }
       q.status = status;
     }
 
-    const users = await AdminUser.find(q).sort({ name: 1 });
+    const users = await User.find(q)
+      .select('name email role status lastLoginAt createdAt')
+      .sort({ name: 1 })
+      .limit(200)
+      .lean();
 
-    res.json({ users });
+    res.json({ users: users.map(sanitizeAdminUserView) });
   } catch (err) {
     console.error('Error in GET /api/admin/users:', err);
     res.status(500).json({ message: 'Internal server error' });
   }
 });
 
-/**
- * GET /api/admin/users/roles
- * -> role definitions & features
- */
+// GET /api/admin/users/roles
 router.get('/roles', (req, res) => {
   res.json({ roles: ROLE_DEFINITIONS });
 });
 
-/**
- * POST /api/admin/users
- * Create an admin-visible user (you can use this from other flows too)
- */
+// POST /api/admin/users
 router.post('/', async (req, res) => {
   try {
-    const { name, email, role = 'regular', status = 'active' } =
-      req.body || {};
+    const { name, email, role = 'user', status = 'active' } = req.body || {};
+    const normalizedEmail = typeof email === 'string' ? email.trim().toLowerCase() : '';
+    const trimmedName = typeof name === 'string' ? name.trim() : '';
 
-    if (!name || !email) {
-      return res
-        .status(400)
-        .json({ message: 'name and email are required' });
+    if (!trimmedName || !normalizedEmail) {
+      return res.status(400).json({ message: 'name and email are required' });
     }
 
-    const existing = await AdminUser.findOne({ email });
-    if (existing) {
-      return res.status(409).json({ message: 'User already exists' });
+    if (!ALLOWED_ROLES.includes(role)) {
+      return res.status(400).json({ message: 'Invalid role' });
+    }
+    if (!ALLOWED_STATUSES.includes(status)) {
+      return res.status(400).json({ message: 'Invalid status' });
     }
 
-    const user = await AdminUser.create({
-      name,
-      email,
-      role,
-      status,
-      lastLoginAt: null,
-    });
+    let user;
+    try {
+      user = await User.create({
+        name: trimmedName,
+        email: normalizedEmail,
+        role: role === 'regular' ? 'user' : role,
+        status,
+        lastLoginAt: null,
+      });
+    } catch (createErr) {
+      if (createErr.code === 11000) {
+        return res.status(409).json({ message: 'User already exists' });
+      }
+      throw createErr;
+    }
 
+    if (req.user) {
+      try {
+        await AuditLog.create({
+          action: 'CREATE_USER',
+          adminId: req.user.sub,
+          adminEmail: req.user.email,
+          adminName: req.user.name || req.user.email,
+          target: `Created ${user.role}: ${user.name} (${user.email})`,
+          targetId: user._id.toString(),
+          details: { role: user.role, status: user.status },
+          ip: req.ip || req.socket?.remoteAddress || 'unknown',
+          userAgent: req.get('user-agent') || 'unknown',
+        });
+      } catch (auditErr) {
+        console.error('Failed to log CREATE_USER:', auditErr.message);
+      }
+    }
+
+    const sanitized = sanitizeAdminUserView(user);
     const io = req.app.get('io');
     if (io) {
-      io.emit('admin:user-added', user);
+      io.to('admin').emit('admin:user-added', sanitized);
     }
 
-    res.status(201).json(user);
+    return res.status(201).json(sanitized);
   } catch (err) {
     console.error('Error in POST /api/admin/users:', err);
-    res.status(500).json({ message: 'Internal server error' });
+    return res.status(500).json({ message: 'Internal server error' });
   }
 });
 
-/**
- * PATCH /api/admin/users/:id
- * Body: { role?, status? }
- */
-router.patch('/:id', async (req, res) => {
+// PATCH /api/admin/users/:id
+router.patch('/:id', validateObjectIdParam('id'), async (req, res) => {
   try {
     const { id } = req.params;
-    const { role, status } = req.body;
+    const { role, status } = req.body || {};
 
     const update = {};
-
-    if (role && ['regular', 'premium', 'admin'].includes(role)) {
-      update.role = role;
+    if (role !== undefined) {
+      if (!ALLOWED_ROLES.includes(role)) {
+        return res.status(400).json({ message: 'Invalid role' });
+      }
+      update.role = role === 'regular' ? 'user' : role;
     }
 
-    if (status && ['active', 'banned'].includes(status)) {
+    if (status !== undefined) {
+      if (!ALLOWED_STATUSES.includes(status)) {
+        return res.status(400).json({ message: 'Invalid status' });
+      }
       update.status = status;
     }
 
     if (Object.keys(update).length === 0) {
-      return res
-        .status(400)
-        .json({ message: 'No valid fields provided to update.' });
+      return res.status(400).json({ message: 'No valid fields provided to update.' });
     }
 
-    const updated = await AdminUser.findByIdAndUpdate(
+    // Prevent admin from banning themselves or stripping their own admin role accidentally
+    if (req.user && req.user.sub === id && (update.status === 'banned' || (update.role && update.role !== 'admin'))) {
+      return res.status(400).json({ message: 'Cannot ban or demote your own active admin account.' });
+    }
+
+    // Increment tokenVersion so banned or role-changed users' existing JWTs are invalidated immediately
+    const updated = await User.findByIdAndUpdate(
       id,
-      { $set: update },
-      { new: true }
-    );
+      { $set: update, $inc: { tokenVersion: 1 } },
+      { returnDocument: 'after' }
+    ).select('name email role status lastLoginAt createdAt');
 
     if (!updated) {
       return res.status(404).json({ message: 'User not found' });
     }
 
-    // Create audit log manually based on the action
     if (req.user) {
       try {
-        const AuditLog = require('../models/AuditLog');
         let action = 'UPDATE_USER';
         let target = `${updated.name} (${updated.email})`;
-        
-        if (status === 'banned') {
+
+        if (update.status === 'banned') {
           action = 'BAN_USER';
           target = `Banned user: ${updated.name} (${updated.email})`;
-        } else if (status === 'active' && req.body.status) {
+        } else if (update.status === 'active') {
           action = 'UNBAN_USER';
           target = `Unbanned user: ${updated.name} (${updated.email})`;
-        } else if (role) {
+        } else if (update.role) {
           action = 'CHANGE_USER_ROLE';
-          target = `Changed role to ${role}: ${updated.name} (${updated.email})`;
+          target = `Changed role to ${update.role}: ${updated.name} (${updated.email})`;
         }
 
         await AuditLog.create({
           action,
-          adminId: req.user.sub || req.user._id,
+          adminId: req.user.sub,
           adminEmail: req.user.email,
           adminName: req.user.name || req.user.email,
           target,
           targetId: updated._id.toString(),
-          details: { update, previousRole: role ? 'changed' : 'same', previousStatus: status ? 'changed' : 'same' },
-          ip: req.ip || req.connection.remoteAddress || 'unknown',
+          details: { update },
+          ip: req.ip || req.socket?.remoteAddress || 'unknown',
           userAgent: req.get('user-agent') || 'unknown',
         });
-        console.log(`📝 Audit log created: ${action} for ${updated.email}`);
       } catch (auditErr) {
         console.error('Failed to create audit log:', auditErr.message);
       }
     }
 
+    const sanitized = sanitizeAdminUserView(updated);
     const io = req.app.get('io');
     if (io) {
-      io.emit('admin:user-updated', updated);
+      if (update.status === 'banned' || update.role) {
+        io.in(`user:${String(updated._id)}`).disconnectSockets(true);
+      }
+      io.to('admin').emit('admin:user-updated', sanitized);
     }
 
-    res.json(updated);
+    return res.json(sanitized);
   } catch (err) {
     console.error('Error in PATCH /api/admin/users/:id:', err);
-    res.status(500).json({ message: 'Internal server error' });
+    return res.status(500).json({ message: 'Internal server error' });
   }
 });
 

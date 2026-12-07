@@ -16,7 +16,8 @@ Successfully implemented a comprehensive content moderation system for VanishLin
   - Auto-escalation for high-priority threats (MALWARE, PHISHING, ILLEGAL_CONTENT)
 
 **API Endpoints:**
-- `POST /api/moderation/report` - Submit reports (public or authenticated)
+- `POST /api/moderation/report` - Submit abuse reports (authenticated users)
+- `GET /api/moderation/my-reports` - View current user's submitted reports
 - `GET /api/moderation/reports` - List all reports with filtering (admin)
 - `GET /api/moderation/stats` - Get moderation statistics (admin)
 - `PATCH /api/moderation/reports/:id` - Review individual report (admin)
@@ -47,8 +48,8 @@ Successfully implemented a comprehensive content moderation system for VanishLin
 
 ### 3. Report Buttons
 **Locations:**
-- Public link preview pages (`RedirectHandler.jsx`)
-- User's own links (ready for integration in `MyLinks.jsx`)
+- Public link preview pages (`RedirectHandler.jsx` via `ReportLinkButton.jsx`)
+- Community link feed (`Browse.jsx` via `ReportOverlay.jsx`)
 
 **Features:**
 - Modal form with 8 report reason categories:
@@ -63,7 +64,7 @@ Successfully implemented a comprehensive content moderation system for VanishLin
 - Required description field (max 500 chars)
 - Character counter
 - Success feedback with toast notifications
-- Anonymous reporting supported
+- Requires valid authenticated session (`reportedBy` derived from verified JWT)
 
 ### 4. Banned Keywords System
 **Backend:**
@@ -72,12 +73,8 @@ Successfully implemented a comprehensive content moderation system for VanishLin
   - `autoFlagBannedKeywords` boolean toggle
 
 **Auto-Moderation:**
-- Link creation validates targetUrl and title against banned keywords
-- Links with banned keywords are automatically:
-  - Created with `status: 'blocked'`
-  - Flagged with HIGH priority report
-  - System-generated report with keyword details
-  - Returns 201 with `blocked: true` flag
+- Link creation checks target URL, title, and slug against banned keywords (`SystemSettings.bannedKeywords`)
+- Links matching banned keywords or heuristic high-risk patterns are automatically flagged (`isFlagged: true`, `moderationStatus: 'flagged'`, `flagReason`) for moderation review and warning display in preview mode; admins can block (`status: 'blocked'`, `moderationStatus: 'removed'`) or cascade-delete them from the moderation console.
 
 **Admin UI:**
 - System Settings page includes Content Moderation section
@@ -142,19 +139,16 @@ Dashboard displays live counts of:
 - Reports currently under review
 - High-priority reports needing immediate attention
 
-### Flexible Reporting
-- Users can report anonymously
-- Authenticated users have their email logged
-- Reports track IP and user agent for abuse prevention
-- Optional reporter email allows follow-up communication
+### Authenticated Abuse Reporting
+- Report submission (`POST /api/moderation/report`) requires a verified JWT (`401` if unauthenticated)
+- Self-reports against owned links are rejected (`400`); duplicate open reports by the same user return `409`
+- Reports record reporter identity, IP, and user agent for moderation review and audit trails
 
 ### Keyword Intelligence
 System automatically:
-- Checks both URL and title for banned terms
-- Case-insensitive matching
-- Creates detailed audit trail
-- Blocks link immediately (configurable)
-- Generates system report for admin review
+- Scans destination URL, title, and slug against `SystemSettings.bannedKeywords` (`POST` & `PUT /api/links`)
+- Uses case-insensitive matching
+- Flags matching links (`isFlagged: true`, `moderationStatus: 'flagged'`, `flagReason: 'banned_keyword_match'`) for moderation queue inspection (`autoFlagBannedKeywords`)
 
 ## Usage Guide
 
@@ -208,12 +202,12 @@ System automatically:
 
 ## Testing Checklist
 ✅ Report submission (authenticated)
-✅ Report submission (anonymous)
+✅ Cross-user & unauthenticated access protection
 ✅ Admin can view all reports
 ✅ Filtering by status/priority/reason
 ✅ Individual report review
-✅ Bulk actions (approve/block/delete)
-✅ Banned keyword auto-blocking
+✅ Bulk actions (approve/block/delete with cascade)
+✅ Banned keyword auto-flagging
 ✅ Audit logging for all actions
 ✅ Navigation integration
 ✅ Statistics display
@@ -222,7 +216,7 @@ System automatically:
 
 ---
 
-**Implementation Date:** December 9, 2025
-**Status:** ✅ Production Ready
-**Test Coverage:** All core features tested
+**Implementation Date:** December 9, 2025 (documentation reconciled post-remediation)
+**Status:** Implemented (covered in `admin_moderation_ip.test.js` and Playwright E2E; see current engineering validation & audit reports for operational notes)
+**Test Coverage:** Core moderation workflows covered by automated tests
 **Documentation:** Complete

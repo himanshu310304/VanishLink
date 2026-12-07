@@ -38,7 +38,7 @@ async function makeRequest(url) {
   });
 }
 
-async function runConcurrencyExperiment(concurrencyLevels = [2, 5, 10, 20, 50], trialsPerLevel = 3) {
+async function runConcurrencyExperiment(concurrencyLevels = [2, 10, 25, 50, 100], trialsPerLevel = 3) {
   await mongoose.connect(MONGO_URI);
   console.log(`Connected to MongoDB: ${MONGO_URI}`);
 

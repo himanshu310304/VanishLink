@@ -15,8 +15,7 @@
 - [x] ReportLinkButton component (`src/components/links/ReportLinkButton.jsx`)
 - [x] Moderation dashboard (`src/pages/Admin/Moderation.jsx`)
 - [x] Browse community page (`src/pages/Dashboard/Browse.jsx`)
-- [x] Report buttons on MyLinks page
-- [x] Report button on public link previews
+- [x] Report button on Browse Community & public link previews (for authenticated non-owners)
 - [x] Moderation route added to admin router
 - [x] Browse route added to user router
 - [x] Navigation menu items added
@@ -106,19 +105,15 @@
 2. Create new link with title: "Get rich scam scheme"
 3. Click "Create Link"
 4. **Expected:**
-   - Link created but status = blocked
-   - Message: "Link created but blocked due to policy violation"
-   - High-priority report auto-generated in admin queue
+   - Link is flagged (`isFlagged: true`, `flagReason: 'banned_keyword_match'`, `moderationStatus: 'flagged'`) for moderator review (admin action or moderation review can block or remove it via `PATCH /api/admin/links/:id` with `{ status: 'blocked' }`, `POST /api/admin/links/bulk-moderate`, or `PATCH /api/moderation/reports/:id`).
 
-### Step 10: Admin Sees Auto-Flagged Content
+### Step 10: Admin Reviews Moderation & Flagged Content
 1. Login as admin
-2. Go to Moderation Queue
-3. Filter by Priority: "High"
+2. Go to Moderation Queue (`/admin/moderation`) or Admin Links (`/admin/links`)
+3. Filter reports by Priority (`HIGH`/`CRITICAL`) or filter links by `moderationStatus: 'flagged'`
 4. **Expected:**
-   - See system-generated report
-   - Description: "Link automatically flagged for containing banned keyword: 'scam'"
-   - Reporter: "system@auto-moderation"
-   - Link already blocked
+   - Pending user abuse reports appear in Moderation Queue with full link slug, `targetUrl`, and reporter details
+   - Flagged links matching `bannedKeywords` are visibly marked for admin block/removal actions
 
 ### Step 11: Test Audit Logs
 1. As admin, go to Audit Logs
@@ -134,8 +129,9 @@
 
 ### Moderation Endpoints
 ```bash
-# Submit report (public/authenticated)
+# Submit report (authenticated users only)
 POST /api/moderation/report
+Headers: Authorization: Bearer <user-jwt>
 Body: { linkId, reason, description }
 
 # Get all reports (admin only)
@@ -180,11 +176,11 @@ GET /api/links/public
 - ✅ All actions logged in audit logs
 - ✅ See statistics of pending/high-priority reports
 
-### System Automation:
-- ✅ Links with banned keywords auto-blocked
-- ✅ High-priority reports auto-generated
-- ✅ System reports clearly marked
-- ✅ Auto-escalation for threats (MALWARE, PHISHING, etc.)
+### System Automation & Rules:
+- ✅ Links matching `bannedKeywords` (when `autoFlagBannedKeywords: true`) are automatically flagged (`isFlagged: true`, `moderationStatus: 'flagged'`, `flagReason: 'banned_keyword_match'`)
+- ✅ Malicious/spammy URLs receive heuristic `safetyScore` / `safetyVerdict` warnings
+- ✅ High-severity report reasons (`MALWARE`, `PHISHING`, `ILLEGAL_CONTENT`) receive `HIGH` priority automatically
+- ✅ Unauthenticated report submissions are rejected (`401`)
 
 ---
 
@@ -217,7 +213,7 @@ GET /api/links/public
 ```javascript
 {
   linkId: ObjectId,
-  reportedBy: ObjectId (or null for anonymous),
+  reportedBy: ObjectId (required; authenticated user),
   reporterEmail: String,
   reason: "SPAM" | "MALWARE" | etc.,
   description: String,
@@ -264,10 +260,10 @@ All of the following should work:
 4. ✅ Admins can review and take action
 5. ✅ Blocked links are inaccessible
 6. ✅ Bulk actions work on multiple reports
-7. ✅ Banned keywords auto-block links
-8. ✅ System reports auto-generated
-9. ✅ All actions logged in audit logs
-10. ✅ Statistics update in real-time
+7. ✅ Banned keywords auto-flag matching links for review
+8. ✅ Malicious report categories receive HIGH priority
+9. ✅ All admin moderation actions logged in audit logs
+10. ✅ Moderation stats update cleanly via aggregation
 
 ---
 

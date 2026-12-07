@@ -2,7 +2,7 @@
 import React, { useState, useEffect } from 'react';
 import { Card } from '../../components/ui/Card';
 import { Button } from '../../components/ui/Button';
-import { Shield, Ban, CheckCircle, AlertTriangle, Trash2, Lock } from 'lucide-react';
+import { Shield, Ban, CheckCircle, AlertTriangle, Lock } from 'lucide-react';
 import toast from 'react-hot-toast';
 import api from '../../services/api';
 
@@ -34,10 +34,12 @@ const Security = () => {
       return;
     }
 
-    // Basic IP validation
-    const ipPattern = /^(\d{1,3}\.){3}\d{1,3}$/;
-    if (!ipPattern.test(newIP.trim())) {
-      toast.error('Invalid IP address format');
+    // Basic IPv4 / IPv6 format validation
+    const trimmed = newIP.trim();
+    const ipv4Pattern = /^(25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)(\.(25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)){3}$/;
+    const ipv6Pattern = /^([0-9a-fA-F]{0,4}:){2,7}[0-9a-fA-F]{0,4}$/;
+    if (!ipv4Pattern.test(trimmed) && !ipv6Pattern.test(trimmed)) {
+      toast.error('Invalid IPv4 or IPv6 address format');
       return;
     }
 
@@ -89,7 +91,7 @@ const Security = () => {
           <h1 className="text-4xl font-bold text-slate-900 dark:text-white mb-2">Security & IP Management</h1>
           <p className="text-lg text-slate-700 dark:text-slate-300">Monitor and control access to your platform</p>
         </div>
-        <div className="absolute -top-4 -right-4 w-32 h-32 bg-red-500/10 rounded-full blur-3xl"></div>
+        <div className="pointer-events-none absolute -top-4 -right-4 w-32 h-32 bg-red-500/10 rounded-full blur-3xl"></div>
       </div>
 
       {/* Block New IP */}

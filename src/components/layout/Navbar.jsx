@@ -3,6 +3,7 @@ import { useAuth } from '../../hooks/useAuth';
 import { Bell, User, LogOut, Settings, ShieldAlert, X } from 'lucide-react';
 import { ThemeToggle } from '../ui/ThemeToggle';
 import { Link } from 'react-router-dom';
+import { isSafeAvatarImageSrc } from '../../utils/avatar';
 
 export const Navbar = () => {
   const { user, logout } = useAuth();
@@ -66,27 +67,19 @@ export const Navbar = () => {
                 </button>
               </div>
               <div className="max-h-[300px] overflow-y-auto">
-                <div className="px-4 py-3 hover:bg-slate-50 dark:hover:bg-slate-800/50 border-b border-slate-100 dark:border-slate-800/50 transition-colors cursor-pointer">
+                <div className="px-4 py-3 border-b border-slate-100 dark:border-slate-800/50">
                   <div className="flex gap-3">
                     <div className="mt-1 w-8 h-8 rounded-full bg-emerald-500/10 flex items-center justify-center shrink-0">
                       <ShieldAlert className="w-4 h-4 text-emerald-500" />
                     </div>
                     <div>
-                      <p className="text-sm font-medium text-slate-900 dark:text-white">Welcome to VanishLink</p>
-                      <p className="text-xs text-slate-500 mt-0.5">Your secure link management system is ready to use.</p>
-                      <p className="text-[10px] text-slate-400 mt-1">Just now</p>
-                    </div>
-                  </div>
-                </div>
-                <div className="px-4 py-3 hover:bg-slate-50 dark:hover:bg-slate-800/50 transition-colors cursor-pointer">
-                  <div className="flex gap-3">
-                    <div className="mt-1 w-8 h-8 rounded-full bg-slate-200 dark:bg-slate-800 flex items-center justify-center shrink-0">
-                      <User className="w-4 h-4 text-slate-500" />
-                    </div>
-                    <div>
-                      <p className="text-sm font-medium text-slate-900 dark:text-white">New Login Detected</p>
-                      <p className="text-xs text-slate-500 mt-0.5">We noticed a login from this device.</p>
-                      <p className="text-[10px] text-slate-400 mt-1">Today</p>
+                      <p className="text-sm font-medium text-slate-900 dark:text-white">Session Active</p>
+                      <p className="text-xs text-slate-500 mt-0.5">
+                        Authenticated as {user?.email || 'signed-in user'}.
+                      </p>
+                      <p className="text-[10px] text-slate-400 mt-1 capitalize">
+                        Role: {user?.role || 'user'}
+                      </p>
                     </div>
                   </div>
                 </div>
@@ -104,9 +97,17 @@ export const Navbar = () => {
               <p className="text-sm font-semibold text-slate-900 dark:text-white leading-none group-hover:text-emerald-500 transition-colors">{user?.name || 'Agent'}</p>
               <p className="text-xs text-slate-500 mt-1 capitalize">{user?.role || 'User'}</p>
             </div>
-            <div className="w-10 h-10 rounded-lg bg-linear-to-br from-emerald-500 to-emerald-600 flex items-center justify-center text-slate-900 dark:text-white font-bold text-sm shadow-md group-hover:shadow-emerald-500/30 transition-all group-hover:scale-105 border border-emerald-400/20">
-              {user?.name?.[0] || <User className="w-5 h-5" />}
-            </div>
+            {isSafeAvatarImageSrc(user?.avatar) ? (
+              <img
+                src={user.avatar}
+                alt={user?.name || 'Profile avatar'}
+                className="w-10 h-10 rounded-lg object-cover shadow-md border border-emerald-400/30"
+              />
+            ) : (
+              <div className="w-10 h-10 rounded-lg bg-linear-to-br from-emerald-500 to-emerald-600 flex items-center justify-center text-slate-900 dark:text-white font-bold text-sm shadow-md group-hover:shadow-emerald-500/30 transition-all group-hover:scale-105 border border-emerald-400/20">
+                {user?.name?.[0] || <User className="w-5 h-5" />}
+              </div>
+            )}
           </div>
 
           {/* Profile Dropdown */}

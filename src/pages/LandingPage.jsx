@@ -1,9 +1,10 @@
-import React, { useRef } from 'react';
+import React, { useRef, Suspense } from 'react';
 import { Link } from 'react-router-dom';
 import { Shield, ChevronRight, Eye, Activity, Globe, FileText, UserCheck, Flame, AlertTriangle, Zap, Lock, ScanLine } from 'lucide-react';
 import { Button } from '../components/ui/Button';
 import { ThemeToggle } from '../components/ui/ThemeToggle';
-import Scene from '../components/Scene';
+
+const Scene = React.lazy(() => import('../components/Scene'));
 
 import gsap from 'gsap';
 import { useGSAP } from '@gsap/react';
@@ -124,7 +125,9 @@ const LandingPage = () => {
       <style>{styles}</style>
 
       {/* 3D Scene Background */}
-      <Scene />
+      <Suspense fallback={null}>
+        <Scene />
+      </Suspense>
 
       {/* --- Navigation --- */}
       <nav className="fixed top-0 w-full z-50 border-b border-slate-200/50 dark:border-slate-800/50 bg-slate-50/70 dark:bg-slate-950/70 backdrop-blur-md">
@@ -250,20 +253,23 @@ const LandingPage = () => {
 };
 
 // 3D Tilt Card Component
-const FeatureCard = ({ icon: Icon, title, desc, color, bg, className = '' }) => (
-  <div className={`p-6 rounded-xl bg-white/70 dark:bg-slate-900/70 backdrop-blur-md border border-slate-200/50 dark:border-slate-800/50 hover:border-emerald-500/50 relative overflow-hidden group transition-colors duration-300 shadow-xl ${className}`}>
-    {/* Glow effect on hover */}
-    <div className="absolute inset-0 bg-gradient-to-br from-emerald-500/10 to-transparent opacity-0 group-hover:opacity-100 transition-opacity duration-500 pointer-events-none"></div>
+const FeatureCard = ({ icon, title, desc, color, bg, className = '' }) => {
+  const IconComp = icon;
+  return (
+    <div className={`p-6 rounded-xl bg-white/70 dark:bg-slate-900/70 backdrop-blur-md border border-slate-200/50 dark:border-slate-800/50 hover:border-emerald-500/50 relative overflow-hidden group transition-colors duration-300 shadow-xl ${className}`}>
+      {/* Glow effect on hover */}
+      <div className="absolute inset-0 bg-gradient-to-br from-emerald-500/10 to-transparent opacity-0 group-hover:opacity-100 transition-opacity duration-500 pointer-events-none"></div>
 
-    <div className={`w-14 h-14 rounded-xl border border-slate-200/50 dark:border-slate-800/50 flex items-center justify-center mb-4 transition-all duration-500 group-hover:scale-110 group-hover:rotate-3 ${bg}`}>
-      <Icon className={`w-7 h-7 ${color}`} />
+      <div className={`w-14 h-14 rounded-xl border border-slate-200/50 dark:border-slate-800/50 flex items-center justify-center mb-4 transition-all duration-500 group-hover:scale-110 group-hover:rotate-3 ${bg}`}>
+        <IconComp className={`w-7 h-7 ${color}`} />
+      </div>
+
+      <h3 className="text-lg font-bold text-slate-900 dark:text-white mb-3 group-hover:text-emerald-400 transition-colors">{title}</h3>
+      <p className="text-slate-600 dark:text-slate-400 text-sm leading-relaxed relative z-10 group-hover:text-slate-800 dark:group-hover:text-slate-200 transition-colors">
+        {desc}
+      </p>
     </div>
-
-    <h3 className="text-lg font-bold text-slate-900 dark:text-white mb-3 group-hover:text-emerald-400 transition-colors">{title}</h3>
-    <p className="text-slate-600 dark:text-slate-400 text-sm leading-relaxed relative z-10 group-hover:text-slate-800 dark:group-hover:text-slate-200 transition-colors">
-      {desc}
-    </p>
-  </div>
-);
+  );
+};
 
 export default LandingPage;

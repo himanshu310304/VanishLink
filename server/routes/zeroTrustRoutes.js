@@ -1,15 +1,20 @@
+// server/routes/zeroTrustRoutes.js
 const express = require('express');
 const router = express.Router();
 const zeroTrustController = require('../controllers/zeroTrustController');
 const { requireZeroTrust } = require('../middleware/zeroTrustAuth');
+const { authLimiter } = require('../middleware/rateLimiter');
 
-// Requests a real OTP to be sent via email
-router.post('/request-otp', zeroTrustController.requestOtp);
+// Public safe metadata lookup for recipient invitation gate
+router.get('/invitation/:token', zeroTrustController.getInvitationMetadata);
 
-// Verifies OTP and moves invitation to 'verified' state
-router.post('/verify', zeroTrustController.verifyIdentity);
+// Requests a real OTP to be sent via email (rate-limited)
+router.post('/request-otp', authLimiter, zeroTrustController.requestOtp);
 
-// Registers device fingerprint for a verified invitation
+// Verifies OTP / password and moves invitation to 'verified' state (rate-limited)
+router.post('/verify', authLimiter, zeroTrustController.verifyIdentity);
+
+// Registers device fingerprint + signed HttpOnly device cookie
 router.post('/register-device', zeroTrustController.registerDevice);
 
 // Gateway access to the protected resource

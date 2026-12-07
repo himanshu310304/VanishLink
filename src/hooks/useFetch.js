@@ -1,15 +1,22 @@
 // src/hooks/useFetch.js
-import { useState, useEffect } from 'react';
+import { useState, useEffect, useRef, useCallback } from 'react';
 import api from '../services/api';
 
 /**
  * Simple data-fetching hook using our axios instance.
- * Usage: const { data, loading, error } = useFetch('/analytics');
+ * Usage: const { data, loading, error, refetch } = useFetch('/analytics');
  */
 export const useFetch = (url, config = {}) => {
   const [data, setData] = useState(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState(null);
+  const [reloadTick, setReloadTick] = useState(0);
+  const configRef = useRef(config);
+  configRef.current = config;
+
+  const refetch = useCallback(() => {
+    setReloadTick((t) => t + 1);
+  }, []);
 
   useEffect(() => {
     let cancelled = false;
@@ -19,9 +26,8 @@ export const useFetch = (url, config = {}) => {
       setError(null);
 
       try {
-        const res = await api.get(url, config);
+        const res = await api.get(url, configRef.current);
         if (!cancelled) {
-          // IMPORTANT: pass through exactly what backend sends
           setData(res.data);
         }
       } catch (err) {
@@ -41,9 +47,9 @@ export const useFetch = (url, config = {}) => {
     return () => {
       cancelled = true;
     };
-  }, [url]);
+  }, [url, reloadTick]);
 
-  return { data, loading, error };
+  return { data, loading, error, refetch };
 };
 
 export default useFetch;

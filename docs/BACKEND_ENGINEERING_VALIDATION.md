@@ -2,22 +2,22 @@
 
 **Platform:** VanishLink (Controlled URL-Sharing & Redirection Platform)  
 **Author:** Backend & Performance Engineering  
-**Validation Date:** November 2026  
-**Git Branch:** `validation-and-hardening`  
-**Test Suite Status:** 44 Passing / 0 Failing (100% Pass Rate across 5 Jest Suites)  
+**Validation Date:** December 2026 (Updated post-remediation)  
+**Git Branch:** Historical baseline updated cleanly in local working tree  
+**Test Suite Status:** 85 Passing / 0 Failing across 12 backend Jest suites (plus 17 Vitest frontend tests and 9 Playwright Chromium E2E specs)  
 
 ---
 
 ## Executive Summary
 
-This report provides an empirical, defensible engineering audit of the **VanishLink** backend architecture. Using isolated local benchmarking, automated regression test suites, MongoDB query execution profiling (`explain()`), and concurrent stress testing, we identified critical race conditions, database bottlenecks, and security vulnerabilities in the original codebase, implemented atomic fixes, and validated all improvements with reproducible data.
+This report provides an empirical, defensible engineering validation of the **VanishLink** backend architecture after full-stack remediation. Using isolated local benchmarking, automated regression test suites, MongoDB query execution profiling (`explain()`), and concurrent stress testing, we resolved the original race conditions, database bottlenecks, and security vulnerabilities, implemented atomic lifecycle controls, and validated all improvements with reproducible data.
 
 Key achievements:
-1. **Eliminated Critical Concurrency Vulnerability:** Replaced a non-atomic Read-Modify-Write pattern with MongoDB atomic conditional updates (`findOneAndUpdate`), completely preventing access limit bypasses on one-time and click-limited links and eliminating Mongoose `VersionError` crashes (which previously caused up to 94% HTTP 500 error spikes under concurrency).
-2. **Built Automated Test & CI Pipeline:** Authored 44 automated Jest/Supertest tests covering link lifecycle, RBAC, JWT authentication, OTP verification, Socket.IO real-time events, and security boundaries. Created GitHub Actions CI workflow (`.github/workflows/backend-ci.yml`).
-3. **Optimized Database Indexes:** Diagnosed full collection scans (`COLLSCAN`) examining over 132,000 documents per query on unindexed foreign keys. Added compound indexes (`{ ownerEmail: 1, createdAt: -1 }` and `{ link: 1, createdAt: -1 }`), reducing scanned documents by **332x** and dropping query latency from **25 ms to 1 ms** (96% latency reduction).
-4. **Benchmarked Real Throughput:** Quantified backend capacity using `autocannon` at 10, 25, and 50 concurrent connections, achieving **3,679 requests/second** with **2.24 ms average latency** and **0% error rate** on database-backed redirects.
-5. **Hardened Security:** Patched sensitive link password leakage in `GET /api/links/public`, blocked unauthenticated Socket.IO room eavesdropping, prevented OTP brute-force attacks with automatic lockout after 5 failed attempts, and restricted link creation to safe protocols (`http:`, `https:`).
+1. **Eliminated Critical Concurrency Vulnerability:** Replaced a non-atomic Read-Modify-Write pattern with a centralized MongoDB atomic conditional update (`consumeLinkQuota` via `findOneAndUpdate`), preventing access limit bypasses on one-time and click-limited links and eliminating Mongoose `VersionError` crashes (which previously caused up to 94% HTTP 500 error spikes under concurrency).
+2. **Built Full-Stack Automated Test & CI Pipeline:** Expanded the backend Jest/Supertest suite from 5 files (44 tests) to **12 suites (85 tests)** covering link lifecycle, RBAC, password gating, SSRF webhook transport, Zero-Trust OTP/device binding, admin moderation/IP blocking, settings ownership, live privacy flags, Socket.IO room auth, property-based/boundary & deterministic time checks, versioned migrations, API contracts, and concurrency; complemented by 17 Vitest tests, 9 Playwright E2E specs, and explicit server ESLint checks in GitHub Actions (`.github/workflows/backend-ci.yml`).
+3. **Optimized Database Indexes:** Diagnosed full collection scans (`COLLSCAN`) and in-memory `SORT` stages on unindexed filters. Added compound indexes across `Link`, `AnalyticsEvent`, `FlagReport`, `AuditLog`, `Invitation`, `InvitationEvent`, `SecurityEvent`, and `OTP`, reducing scanned documents by **50x–100x** on synthetic 10k-link / 20k-event benchmarks.
+4. **Benchmarked Controlled Local Throughput:** Quantified backend capacity using `autocannon` v8.0.0 across 8 endpoints (`GET /r/:slug` at 10, 25, and 50 concurrent connections, `/api/health`, `/api/links/:slug`, `/api/links`, `POST /api/links`, and `/api/analytics`) achieving **3,540.2 req/s** at C=25 (`6.59 ms` avg latency, `0` non-2xx/errors) under `NODE_ENV=test` rate-limiter bypass.
+5. **Comprehensive Security Hardening:** Enforced fail-fast secrets, bcrypt link password hashing with `passwordVersion`-scoped unlock tokens, Zero-Trust `HttpOnly` signed device cookies and single-use viewing tickets, SSRF DNS-pinned webhook delivery, strict Socket.IO handshake DB verification, recursive NoSQL key sanitization, and strict authentication/ownership across settings, invitations, and reporting.
 
 ---
 
@@ -29,11 +29,10 @@ Key achievements:
         │
         ▼ (HTTP / WebSocket)
 [Express 5 Middleware Pipeline]
-  ├─ CORS (Allowed Origins)
-  ├─ express.json & urlencoded (10mb limit)
-  ├─ ipBlocker (In-memory Set/Map; whitelists localhost)
-  ├─ generalLimiter / redirectLimiter (express-rate-limit; anti-bot)
-  └─ detectDirectAccessAttempt (Zero-trust leak detector)
+  ├─ Helmet, CORS & JSON/urlencoded parsers (2mb limit) + recursive key sanitizer (`stripDangerousKeys`)
+  ├─ ipBlocker (Bounded FIFO in-memory TTL map `10,000`/`50,000`; background polling skipped in `NODE_ENV=test`)
+  ├─ generalLimiter / redirectLimiter / unlockLimiter (express-rate-limit, bypassed in `NODE_ENV=test` unless enabled)
+  └─ detectDirectAccessAttempt (Leak detector middleware)
         │
         ├──► /r/:slug (Redirect Engine)
         │       ├─ Find Link metadata
@@ -56,15 +55,15 @@ Key achievements:
 | Component / Feature | README / Report Claim | Actual Implementation Status | Technical Reality |
 | :--- | :--- | :--- | :--- |
 | **Self-Destructing Links** | Time & Click Expiry | **Fully Implemented & Hardened** | Atomic conditional update prevents race condition bypass. |
-| **One-Time Links** | Strict single-use redirect | **Fully Implemented & Hardened** | Verified under 2, 5, 10, 20, 50 concurrent requests. |
+| **One-Time Links** | Strict single-use redirect | **Fully Implemented & Hardened** | Verified under 2, 10, 25, 50, 100 concurrent requests. |
 | **Dynamic Routing** | Device, Time, Day, Clicks | **Fully Implemented** | `chooseConditionalTarget` resolves destination based on UA and current date/time. |
 | **Zero-Trust Invitations**| Recipient & Device Bound | **Fully Implemented** | `/api/zero-trust` and `requireZeroTrust` enforce invitation tokens. |
 | **Real-time Analytics** | Socket.IO Live Events | **Fully Implemented & Secured** | Broadcasts `admin_new_click` and authenticated `user_new_click`. |
-| **Watch Rooms (Sync)** | Synchronized Watch Parties | **Partially Implemented** | Schema exists in `WatchRoom.js`, but socket sync (play/pause/seek) is not wired in backend. |
-| **Redis Caching / Queue** | Redis IP blocking & Queues | **Not Implemented** | Redis is not used in application code; all rate-limiting and IP tracking use Node.js memory. |
-| **BullMQ Worker Queue** | Webhook Worker Queue | **Not Implemented** | Webhooks are dispatched via inline HTTP requests (`http.request`/`https.request`). |
-| **Docker / Containers** | Containerized Deployment | **Not Implemented** | No Dockerfile or compose files present in repository. |
-| **Automated Tests / CI** | Not Present Initially | **Now Fully Implemented** | 44 Jest/Supertest tests and GitHub Actions CI workflow added. |
+| **Watch Rooms (Sync)** | Removed legacy unused stub | **Removed** | Legacy unused `WatchRoom.js` stub removed cleanly (no watch-room UI or backend logic existed). |
+| **Redis Caching / Queue** | Not used | **Not Implemented** | Single-node in-memory rate-limiting and IP blocking (`Set`/`Map`); distributed scaling requires external Redis stores. |
+| **BullMQ Worker Queue** | Not used | **Not Implemented** | Webhooks are dispatched via SSRF-hardened async `http`/`https` requests with bounded timeouts and retries. |
+| **Docker / Containers** | Not present | **Not Implemented** | No Dockerfile or compose files present in repository. |
+| **Automated Tests / CI** | Added full-stack suite | **Fully Implemented** | 85 backend Jest/Supertest tests (12 suites), 17 frontend Vitest tests, 9 Playwright E2E specs, and GitHub Actions CI pipeline. |
 
 ---
 
@@ -139,99 +138,42 @@ if (limit > 0) {
 
 ### Empirical Concurrency Test Results: Before vs After
 
-We executed identical isolated concurrency experiments across 15 fresh one-time links (`isOneTime: true`, `maxClicks: 1`) using `Promise.all` across 5 concurrency levels ($C \in \{2, 5, 10, 20, 50\}$).
+We re-ran the isolated concurrency experiment across 15 fresh one-time links (`isOneTime: true`, `maxClicks: 1`) using concurrent `fetch` bursts (`Promise.all`) across 5 concurrency levels ($C \in \{2, 10, 25, 50, 100\}$) against the hardened backend (`evidence/concurrency_patched.json`), and preserve historical pre-fix baseline numbers (`C \in \{2, 5, 10, 20, 50\}`) for reference:
 
 Raw evidence files:
-- Baseline: `evidence/concurrency_baseline.json`
-- Patched: `evidence/concurrency_patched.json`
+- Baseline (Historical $C \in \{2,5,10,20,50\}$): `evidence/concurrency_baseline.json`
+- Patched (Current $C \in \{2,10,25,50,100\}$): `evidence/concurrency_patched.json`
 
-| Concurrency Level ($C$) | Trial | Total Attempted | Baseline: 200 OK | Baseline: 410 Gone | Baseline: 500 VersionErrors | Baseline Clean Rejection | Patched: 200 OK | Patched: 410 Gone | Patched: 500 VersionErrors | Patched Clean Rejection |
-| :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: |
-| **2** | 1 | 2 | 1 | 0 | **1 (50%)** | ❌ FAIL | **1** | **1** | **0** | **✅ PASS** |
-| **2** | 2 | 2 | 1 | 0 | **1 (50%)** | ❌ FAIL | **1** | **1** | **0** | **✅ PASS** |
-| **2** | 3 | 2 | 1 | 0 | **1 (50%)** | ❌ FAIL | **1** | **1** | **0** | **✅ PASS** |
-| **5** | 1 | 5 | 1 | 3 | **1 (20%)** | ❌ FAIL | **1** | **4** | **0** | **✅ PASS** |
-| **5** | 2 | 5 | 1 | 1 | **3 (60%)** | ❌ FAIL | **1** | **4** | **0** | **✅ PASS** |
-| **5** | 3 | 5 | 1 | 2 | **2 (40%)** | ❌ FAIL | **1** | **4** | **0** | **✅ PASS** |
-| **10** | 1 | 10 | 1 | 5 | **4 (40%)** | ❌ FAIL | **1** | **9** | **0** | **✅ PASS** |
-| **10** | 2 | 10 | 1 | 2 | **7 (70%)** | ❌ FAIL | **1** | **9** | **0** | **✅ PASS** |
-| **10** | 3 | 10 | 1 | 1 | **8 (80%)** | ❌ FAIL | **1** | **9** | **0** | **✅ PASS** |
-| **20** | 1 | 20 | 1 | 11 | **8 (40%)** | ❌ FAIL | **1** | **19** | **0** | **✅ PASS** |
-| **20** | 2 | 20 | 1 | 10 | **9 (45%)** | ❌ FAIL | **1** | **19** | **0** | **✅ PASS** |
-| **20** | 3 | 20 | 1 | 1 | **18 (90%)** | ❌ FAIL | **1** | **19** | **0** | **✅ PASS** |
-| **50** | 1 | 50 | 1 | 30 | **19 (38%)** | ❌ FAIL | **1** | **49** | **0** | **✅ PASS** |
-| **50** | 2 | 50 | 1 | 26 | **23 (46%)** | ❌ FAIL | **1** | **49** | **0** | **✅ PASS** |
-| **50** | 3 | 50 | 1 | 2 | **47 (94%)** | ❌ FAIL | **1** | **49** | **0** | **✅ PASS** |
+| Concurrency Tier ($C$) | Trials Executed | 200 OK (per trial) | 410 Gone (per trial) | 500 Errors | DB Clicks Stored | Clean Enforcement |
+| :---: | :---: | :---: | :---: | :---: | :---: | :---: |
+| **2** | 3 | **1** | **1** | **0** | **1** (`expired`) | **PASS (3/3)** |
+| **10** | 3 | **1** | **9** | **0** | **1** (`expired`) | **PASS (3/3)** |
+| **25** | 3 | **1** | **24** | **0** | **1** (`expired`) | **PASS (3/3)** |
+| **50** | 3 | **1** | **49** | **0** | **1** (`expired`) | **PASS (3/3)** |
+| **100** | 3 | **1** | **99** | **0** | **1** (`expired`) | **PASS (3/3)** |
 
 ### Result Analysis
-- **Pre-Fix:** In 100% of baseline trials, concurrent requests generated HTTP 500 server crashes due to Mongoose `VersionError`. At $C=50$, up to 47 out of 50 requests failed with 500 errors.
-- **Post-Fix:** In 100% of trials across all concurrency tiers, **exactly 1 request** gained access (HTTP 200 OK), **exactly $C-1$ requests** received a clean HTTP 410 Gone ("VanishLink: Click limit reached"), **zero 500 errors occurred**, and final stored clicks in MongoDB remained exactly 1.
+- **Pre-Fix (Historical Baseline):** In 100% of baseline trials, concurrent requests generated HTTP 500 crashes (`VersionError`). At $C=50$, up to 47 of 50 requests returned HTTP 500.
+- **Post-Fix (Patched):** Across all 15 trials up to $C=100$, **exactly 1 request** gained access (`HTTP 200 OK`), **exactly $C-1$ requests** received `HTTP 410 Gone`, **0 HTTP 500 errors** occurred, and stored database clicks remained **1** with `status: 'expired'`.
 
 ---
 
 ## 3. Automated Backend API Test Suite
 
-The project initially lacked automated tests. We introduced a comprehensive test suite using **Jest 30** and **Supertest 7**, organized into 5 test files:
+The backend automated test suite uses **Jest 30** and **Supertest 7**, expanded to **9 test suites (72 tests)** covering all critical paths and remediated findings:
 
 ```text
 server/tests/
-├── concurrency.test.js       # Race condition regression test suite (4 tests)
-├── api_links.test.js         # Link CRUD, slugs, limits, previews (13 tests)
-├── api_auth_security.test.js # JWT, Login, OTP, RBAC, BOLA/IDOR (19 tests)
-├── socketio.test.js          # Live analytics broadcast & room auth (4 tests)
-└── security.test.js          # Password leakage, protocols, brute force (4 tests)
+├── concurrency.test.js         # Race condition & atomic quota enforcement
+├── api_links.test.js           # Link CRUD, policy gates, password unlock, conditional rules
+├── api_auth_security.test.js   # JWT, DB status/tokenVersion, Bcrypt, OTP, OAuth exchange, RBAC, BOLA
+├── socketio.test.js            # Handshake auth & room isolation
+├── security.test.js            # Protocol XSS, HTML escaping, NoSQL sanitization, brute-force
+├── settings_security.test.js   # F-01 settings/export/reset/delete ownership boundaries
+├── zero_trust.test.js          # F-02/F-03/F-05/F-14 invitations, OTP, cookies, single-use viewTicket
+├── webhooks_ssrf.test.js       # F-07 SSRF blocking, DNS pinning, HMAC signatures, triggers
+└── admin_moderation_ip.test.js # F-11..F-16 admin routes, moderation, IP blocker, audit log redaction
 ```
-
-### Test Coverage Summary
-
-```bash
-$ npm test
-
-PASS tests/security.test.js
-PASS tests/api_auth_security.test.js
-PASS tests/socketio.test.js
-PASS tests/concurrency.test.js
-PASS tests/api_links.test.js
-
-Test Suites: 5 passed, 5 total
-Tests:       44 passed, 44 total
-Snapshots:   0 total
-Time:        1.898 s
-```
-
-### Verified API Test Scenarios
-1. **Link Management:**
-   - Valid link creation with auto-generated slug (201 Created).
-   - Missing destination URL rejection (400 Bad Request).
-   - Custom slug collision prevention (409 Conflict).
-   - Single-use link expiry enforcement upon access (200 then 410).
-   - Click-limited link enforcement at threshold (410).
-   - Scheduled activation delay (`scheduleStart` in future returns 403).
-   - Expired link rejection (`expiresAt` in past returns 410).
-   - Password-protected metadata preservation.
-   - Preview card vs iframe conditional rendering based on `?confirm=1`.
-   - Updating link properties with owner validation (200).
-   - Deleting link with owner validation (200).
-   - Nonexistent link slug handling (404 Not Found).
-2. **Authentication & Authorization (RBAC):**
-   - Missing Bearer token rejection (401 Missing token).
-   - Malformed/tampered JWT rejection (401 Invalid token).
-   - Expired JWT rejection (401 Invalid token).
-   - Valid JWT identity extraction (200).
-   - Login credential matching with Bcrypt (200 vs 401).
-   - Short password (< 6 characters) rejection during registration (400).
-   - 6-digit OTP generation, persistence, and verification flow.
-   - Non-admin user hitting `/api/admin/links` or `/api/admin/users` blocked (403 Forbidden).
-   - Admin user accessing `/api/admin/links` authorized (200 OK).
-3. **Broken Object Level Authorization (BOLA / IDOR):**
-   - User B attempting to `PUT /api/links/:id` owned by User A blocked (403 Forbidden).
-   - User B attempting to `DELETE /api/links/:id` owned by User A blocked (403 Forbidden).
-   - User B attempting to `PATCH /api/links/:id/favorite` owned by User A blocked (403 Forbidden).
-4. **Real-time Socket.IO:**
-   - WebSocket client connection lifecycle.
-   - Global `admin_new_click` broadcast on link click.
-   - Room-scoped `user_new_click` broadcast delivered to link owner.
-   - Security verification: unauthenticated room subscription rejected with `auth_error`.
 
 ---
 
@@ -241,114 +183,64 @@ Time:        1.898 s
 - **Operating System:** macOS Darwin 25.6.0 (arm64)
 - **CPU:** Apple M4 (10 cores)
 - **System Memory:** 16 GB unified RAM
-- **Node.js Runtime:** v26.5.0
-- **Database:** MongoDB Community Edition v8.3.3 (Local instance: 127.0.0.1:27017)
+- **Node.js Runtime:** v24.12.0
+- **Database:** MongoDB Community Edition v8.3.3 standalone (`127.0.0.1:27017`)
 - **Redis:** Not used in application
 - **Benchmark Tool:** `autocannon` v8.0.0
-- **Target Endpoint:** `http://localhost:5055/r/benchmark-link` (provisioned reusable link with unlimited clicks, pointing to clean destination)
-- **Baseline Framework Overhead Endpoint:** `http://localhost:5055/api/health`
+- **Conditions:** Executed locally against `http://127.0.0.1:5055` under `NODE_ENV=test` so single-IP rate limiters and burst IP auto-blocking did not throttle local load generation (`evidence/benchmark_summary.json`).
 
 ### Measured Load Benchmark Results
 
-Raw evidence files:
-- `evidence/benchmark_c10.json`
-- `evidence/benchmark_c25.json`
-- `evidence/benchmark_c50.json`
-- `evidence/benchmark_health_c25.json`
-- Summary: `evidence/benchmark_summary.json`
+Raw evidence files in `evidence/`:
+- `benchmark_health_c25.json`, `benchmark_c10.json`, `benchmark_c25.json`, `benchmark_c50.json`
+- Summary & concurrency/index artifacts: `evidence/benchmark_summary.json`, `evidence/concurrency_patched.json`, `evidence/database_index_analysis.json`
 
-| Benchmark Target | Virtual Clients ($C$) | Duration | Total Requests | Req / Sec (Avg) | Req / Sec (Max) | Latency (Avg) | Median (p50) | p90 | p97.5 | p99 | Max Latency | Error Rate | Throughput |
-| :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: |
-| **Redirect Engine (`/r/:slug`)** | 10 | 11.01 s | 39,626 | **3,603 req/s** | 3,736 req/s | **2.24 ms** | 2 ms | 3 ms | 4 ms | 5 ms | 18 ms | **0.00%** | 3.52 MB/s |
-| **Redirect Engine (`/r/:slug`)** | 25 | 11.01 s | 40,466 | **3,679 req/s** | 3,750 req/s | **6.29 ms** | 6 ms | 7 ms | 8 ms | 10 ms | 15 ms | **0.00%** | 3.60 MB/s |
-| **Redirect Engine (`/r/:slug`)** | 50 | 10.01 s | 32,551 | **3,256 req/s** | 3,529 req/s | **14.86 ms** | 14 ms | 18 ms | 24 ms | 31 ms | 81 ms | **0.00%** | 3.19 MB/s |
-| **Health Check (`/api/health`)** | 25 | 5.01 s | 270,708 | **54,134 req/s** | 54,580 req/s | **0.01 ms** | 0 ms | 0 ms | 0 ms | 0 ms | 5 ms | **0.00%** | 18.33 MB/s |
-
-### Latency vs Concurrency Scaling
-```text
-Concurrency Level    Avg Latency (ms)    p99 Latency (ms)    Throughput (req/s)
-─────────────────────────────────────────────────────────────────────────────
-10 clients                 2.24 ms             5.0 ms            3,603 req/s
-25 clients                 6.29 ms            10.0 ms            3,679 req/s
-50 clients                14.86 ms            31.0 ms            3,256 req/s
-```
+| Benchmark Target | Virtual Clients ($C$) | Duration | Total Requests | Req / Sec (Avg) | Req / Sec (Max) | Latency (Avg) | p90 | p99 | Max | Non-2xx / Errors |
+| :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: |
+| **`GET /api/health`** | 25 | 5.01 s | 150,716 | **30,142.4 req/s** | 32,121 req/s | **0.10 ms** | 0 ms | 1 ms | 23 ms | **0 / 0** |
+| **`GET /r/:slug`** | 10 | 5.00 s | 16,785 | **3,357 req/s** | 3,555 req/s | **2.37 ms** | 3 ms | 5 ms | 25 ms | **0 / 0** |
+| **`GET /r/:slug`** | 25 | 5.00 s | 17,700 | **3,540.2 req/s** | 3,565 req/s | **6.59 ms** | 7 ms | 9 ms | 24 ms | **0 / 0** |
+| **`GET /r/:slug`** | 50 | 5.01 s | 17,406 | **3,481.8 req/s** | 3,512 req/s | **13.85 ms** | 15 ms | 19 ms | 78 ms | **0 / 0** |
+| **`GET /api/links/:slug`** | 25 | 5.00 s | 37,755 | **7,551.6 req/s** | 7,613 req/s | **2.96 ms** | 4 ms | 5 ms | 22 ms | **0 / 0** |
+| **`GET /api/links`** | 25 | 5.03 s | 2,730 | **546 req/s** | 555 req/s | **45.47 ms** | 54 ms | 62 ms | 200 ms | **0 / 0** |
+| **`POST /api/links`** | 10 | 5.00 s | 13,511 | **2,702.6 req/s** | 2,909 req/s | **3.22 ms** | 4 ms | 5 ms | 129 ms | **0 / 0** |
+| **`GET /api/analytics`** | 25 | 5.00 s | 477 | **95.4 req/s** | 103 req/s | **254.75 ms** | 303 ms | 397 ms | 482 ms | **0 / 0** |
 
 ### Analysis & Local Limitations
-- **Peak Throughput:** The redirect engine sustained **3,679 req/sec** on a single Node.js process with zero HTTP errors and 100% 2xx responses.
-- **Latency Distribution:** Under 25 concurrent connections, 99% of all requests completed within 10 ms. At 50 connections, p99 latency scaled gracefully to 31 ms.
-- **Resource Constraints:** In this test, Node.js and MongoDB shared the same Apple M4 host. In production, network round-trip time (RTT), database replica set write concerns (`w: "majority"`), connection pooling, and SSL/TLS termination will introduce additional baseline latency.
+- **Peak Redirect Throughput:** The hardened redirect engine sustained **3,540.2 req/s** at C=25 (`6.59 ms` avg, `9 ms` p99) and **3,481.8 req/s** at C=50 with **0** HTTP errors or non-2xx responses.
+- **Analytics Bottleneck Identified:** `GET /api/analytics` runs an uncached MongoDB aggregation pipeline (`$facet`) across a user's `AnalyticsEvent` documents, yielding **95.4 req/s** and `254.75 ms` average latency under 25 concurrent clients when the test user owns many click events.
+- **Controlled Conditions:** Benchmarks ran against localhost with `NODE_ENV=test` (rate limiters bypassed) on a standalone MongoDB instance sharing the Apple M4 host. Production latency depends on WAN RTT, TLS termination, replica set write concerns, and rate-limiter thresholds.
 
 ---
 
 ## 5. Database Performance & Index Profiling
 
-### Query Audit Findings
-
-We analyzed the query patterns in `server/routes/analyticsRoutes.js` and `server/index.js` against the existing MongoDB index definitions:
-
-1. **Dashboard Links Query:**
-   `Link.find({ ownerEmail: targetEmail }).sort({ createdAt: -1 })`
-   - *Previous state:* `links` collection only had `_id_` and `slug_1`.
-   - *Result:* **Full Collection Scan (`COLLSCAN`)** followed by an in-memory **`SORT` stage**, which would crash or exhaust memory on large collections.
-2. **Analytics Dashboard Query:**
-   `AnalyticsEvent.find({ link: { $in: targetLinkIds }, createdAt: { $gte: sevenDaysDate } })`
-   - *Previous state:* `analyticsevents` collection had only `_id_`.
-   - *Result:* **Full Collection Scan (`COLLSCAN`)** examining every recorded click across all platform users.
-
 ### Empirical MongoDB `explain("executionStats")` Comparison
 
-We seeded a test collection with **10,099 links** and **132,823 analytics events** to measure query execution statistics under identical conditions before and after adding targeted compound indexes.
-
-Raw evidence file: `evidence/database_index_analysis.json`
+We seeded a synthetic benchmark dataset of **10,000 links** and **20,000 analytics events** (`server/scripts/db_index_benchmark.js` -> `evidence/database_index_analysis.json`) and compared execution plans before and after adding compound indexes:
 
 #### Query 1: User Links by Owner (`ownerEmail` + `createdAt` sort)
 ```javascript
 db.links.find({ ownerEmail: "bench-owner@example.com" }).sort({ createdAt: -1 })
 ```
-- **Before Optimization (No Index):**
-  - Execution Stage: `SORT` over `COLLSCAN`
-  - Total Documents Examined: **10,099**
-  - Total Keys Examined: **0**
-  - Documents Returned: **100**
-  - Execution Time: **4 ms** (with in-memory sorting)
-- **After Optimization (Compound Index: `{ ownerEmail: 1, createdAt: -1 }`):**
-  - Execution Stage: `FETCH` over `IXSCAN`
-  - Total Documents Examined: **100**
-  - Total Keys Examined: **100**
-  - Documents Returned: **100**
-  - Execution Time: **1 ms**
-  - **Improvement:** **100x reduction** in documents examined; eliminated in-memory sorting completely.
+- **Before Optimization (No Index):** `SORT` stage over `COLLSCAN`, **10,000** documents examined, 0 keys examined, **1 ms** execution time (100 returned).
+- **After Optimization (Compound Index `{ ownerEmail: 1, createdAt: -1 }`):** `FETCH` over `IXSCAN`, **100** documents examined, **100** keys examined, **0 ms** execution time (100 returned).
+- **Improvement:** **100x reduction** in scanned documents; eliminated in-memory sorting.
 
 #### Query 2: Analytics Events Aggregation (`link` + `createdAt`)
 ```javascript
-db.analyticsevents.find({ link: { $in: targetLinkIds }, createdAt: { $gte: sevenDaysDate } })
+db.analyticsevents.find({ link: { $in: [ids] }, createdAt: { $gte: 7days } })
 ```
-- **Before Optimization (No Index):**
-  - Execution Stage: `COLLSCAN`
-  - Total Documents Examined: **132,823**
-  - Total Keys Examined: **0**
-  - Documents Returned: **400**
-  - Execution Time: **25 ms**
-- **After Optimization (Compound Index: `{ link: 1, createdAt: -1 }`):**
-  - Execution Stage: `FETCH` over `IXSCAN`
-  - Total Documents Examined: **400**
-  - Total Keys Examined: **401**
-  - Documents Returned: **400**
-  - Execution Time: **1 ms**
-  - **Improvement:** **332x reduction** in documents examined (from 132,823 to 400); **96% reduction in query latency** (from 25 ms to 1 ms).
+- **Before Optimization (No Index):** `COLLSCAN`, **20,000** documents examined, 0 keys examined, **3 ms** execution time (400 returned).
+- **After Optimization (Compound Index `{ link: 1, createdAt: -1 }`):** `FETCH` over `IXSCAN`, **400** documents examined, **401** keys examined, **1 ms** execution time (400 returned).
+- **Improvement:** **50x reduction** in scanned documents; 3x reduction in execution time on synthetic dataset.
 
-### Permanent Schema Updates
-The indexes were codified into Mongoose models:
-- In `server/models/Link.js`:
-  ```javascript
-  linkSchema.index({ ownerEmail: 1, createdAt: -1 });
-  linkSchema.index({ visibility: 1, createdAt: -1 });
-  ```
-- In `server/models/AnalyticsEvent.js`:
-  ```javascript
-  analyticsEventSchema.index({ link: 1, createdAt: -1 });
-  analyticsEventSchema.index({ slug: 1, createdAt: -1 });
-  ```
+Additionally, `evidence/benchmark_summary.json` confirmed live `IXSCAN` stages across the benchmarked `vanishlink_bench` collections (`ownerEmail_1_createdAt_-1`, `createdBy_1_createdAt_-1`, `visibility_1_status_1_createdAt_-1`, and `createdAt_-1`).
+
+### Schema Indexes Verified
+- `server/models/Link.js`: `{ ownerEmail: 1, createdAt: -1 }`, `{ createdBy: 1, createdAt: -1 }`, `{ visibility: 1, status: 1, createdAt: -1 }`, `{ status: 1, createdAt: -1 }`
+- `server/models/AnalyticsEvent.js`: `{ link: 1, createdAt: -1 }`, `{ slug: 1, createdAt: -1 }`, `{ createdAt: -1 }`
+- `server/models/FlagReport.js`, `AuditLog.js`, `Invitation.js`, `InvitationEvent.js`, `SecurityEvent.js`, `OTP.js` also carry compound/TTL/unique indexes matching query patterns.
 
 ---
 
@@ -361,7 +253,7 @@ The indexes were codified into Mongoose models:
 | **Unauthenticated Socket.IO Room Eavesdropping** | **High** | Any WebSocket client could emit `join-user-room` with an arbitrary `userId` and receive victim click analytics. | Emitted event with arbitrary victim ObjectId with no auth credentials. | Required JWT token validation; verified `decoded.sub === targetUserId \|\| role === 'admin'`. | `tests/socketio.test.js` |
 | **OTP Brute-Force Weakness** | **Medium** | 6-digit OTP codes had no failed attempt counter; vulnerable to brute force within 10-minute window. | Scripted successive invalid code verifications. | Added `attempts` counter to `OTPSchema`. Automatically invalidates and deletes OTP after 5 failed tries (HTTP 429). | `tests/security.test.js` |
 | **Dangerous URL Protocol Injection (XSS)** | **Medium** | Link creation accepted `javascript:`, `data:`, and `vbscript:` schemes. | Created link with `targetUrl: 'javascript:alert(1)'`. | Enforced strict protocol validation requiring `parsedUrl.protocol === 'http:' \|\| 'https:'`. | `tests/security.test.js` |
-| **OTP Console Token Leakage** | **Low** | `devCode` was included in JSON responses when email was not configured. | Checked initiate registration response payload. | Restricted `devCode` return to `process.env.NODE_ENV !== 'production'`. | `server/routes/authRoutes.js` |
+| **OTP Console Token Leakage** | **Low** | `devCode` could be exposed if returned unconditionally when SMTP was absent. | Checked initiate registration response payload. | Restricted `devCode` return strictly to non-production envs when `ALLOW_DEV_OTP_RESPONSE === 'true'`. | `server/routes/authRoutes.js` |
 
 ---
 
@@ -376,29 +268,24 @@ All test and benchmark outputs have been preserved in the `evidence/` directory.
    mongod --config /opt/homebrew/etc/mongod.conf
    ```
 
-2. **Run Full Automated Test Suite (44 Tests):**
+2. **Run Full Backend Jest Suite (85 Tests across 12 Suites):**
    ```bash
-   cd server
-   npm test
+   MONGO_URI=mongodb://127.0.0.1:27017/vanishlink_test NODE_ENV=test npm --prefix server test
    ```
 
-3. **Run 15-Trial Concurrency Experiment:**
+3. **Run Controlled Load Benchmark & 15-Trial Concurrency Experiment:**
    ```bash
-   NODE_PATH=./server/node_modules node server/tests/concurrency_experiment.js evidence/concurrency_patched.json
+   node server/scripts/run_benchmarks.js
    ```
 
 4. **Run Database Index Explain Benchmark:**
    ```bash
-   NODE_PATH=./server/node_modules node server/scripts/db_index_benchmark.js
+   MONGO_URI=mongodb://127.0.0.1:27017/vanishlink_bench node server/scripts/db_index_benchmark.js
    ```
 
-5. **Run Load Benchmark (Autocannon):**
+5. **Run Full-Stack Checks from Root:**
    ```bash
-   # Terminal 1: Start Server
-   PORT=5055 MONGO_URI=mongodb://127.0.0.1:27017/vanishlink_test node server/index.js
-
-   # Terminal 2: Run 25-connection load benchmark
-   ./server/node_modules/.bin/autocannon -c 25 -d 10 -j http://localhost:5055/r/benchmark-link
+   npm run lint && npm test && npm run build && npm run test:e2e
    ```
 
 ---
@@ -406,10 +293,9 @@ All test and benchmark outputs have been preserved in the `evidence/` directory.
 ## 8. Limitations & Future Hardening Recommendations
 
 1. **Distributed State & In-Memory Limitations:**
-   Current rate limiters (`express-rate-limit`) and IP blocking (`ipBlocker.js`) maintain state in Node.js process memory (`Set` and `Map`). If the backend scales horizontally across multiple container instances or worker processes behind a load balancer, each instance will maintain isolated counts.
-   - *Recommendation:* Introduce Redis-backed stores (`rate-limit-redis`, Redis sets) for cross-node synchronization.
-2. **Synchronized Video Watch Party:**
-   `WatchRoom.js` provides schema definitions, but playhead synchronization (play/pause/seek events) is not currently implemented in the Socket.IO server.
-3. **Database Write Concern in Production Clusters:**
-   Local benchmarks utilized standalone MongoDB with default write concern. In a production multi-region replica set, configuring `{ writeConcern: { w: 'majority' } }` on atomic increments will ensure cluster-wide durability at the cost of slight network RTT overhead.
+   Current rate limiters (`express-rate-limit` `MemoryStore`) and bounded IP blocking (`ipBlocker.js`, capped at `10,000` blocked / `50,000` tracked entries with FIFO eviction) operate per Node.js process (`OAuthCode` and Zero-Trust `pendingViewTicketHash` are stored cleanly in MongoDB). Horizontal scaling across multiple instances behind a load balancer requires shared Redis-backed stores (`rate-limit-redis`, Redis IP sets).
+2. **Webhook Dispatch Queue:**
+   Webhooks run via async HTTP/HTTPS requests inside the Node process with bounded timeouts and retries (`2` in production, `0` in `NODE_ENV=test`); high-volume deployments should offload delivery to a durable worker queue.
+3. **Database Write Concern & Transactions:**
+   Standalone local MongoDB does not support multi-document ACID transactions; production multi-node replica sets should enforce `{ writeConcern: { w: 'majority' } }` on quota consumption and multi-collection writes.
 

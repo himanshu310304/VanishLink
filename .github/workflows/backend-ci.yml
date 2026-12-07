@@ -1,4 +1,4 @@
-name: Backend CI
+name: VanishLink CI
 
 on:
   push:
@@ -7,10 +7,40 @@ on:
     branches: [ main ]
 
 jobs:
-  test:
-    name: Backend Concurrency, Security & API Suite
+  lint-build-frontend:
+    name: Frontend Lint, Unit Tests & Production Build
     runs-on: ubuntu-latest
+    steps:
+      - name: Checkout Code
+        uses: actions/checkout@v4
 
+      - name: Setup Node.js 24 LTS
+        uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+          cache: 'npm'
+          cache-dependency-path: package-lock.json
+
+      - name: Install Frontend Dependencies
+        run: npm ci
+
+      - name: Audit Production Root Dependencies
+        run: npm audit --omit=dev --audit-level=high
+
+      - name: Run ESLint
+        run: |
+          npm run lint
+          npx eslint server/
+
+      - name: Run Frontend Component Tests (Vitest)
+        run: npm test
+
+      - name: Build Production Bundle
+        run: npm run build
+
+  backend-tests:
+    name: Backend Security, Concurrency & API Suite
+    runs-on: ubuntu-latest
     services:
       mongodb:
         image: mongo:7.0
@@ -21,10 +51,10 @@ jobs:
       - name: Checkout Code
         uses: actions/checkout@v4
 
-      - name: Setup Node.js
+      - name: Setup Node.js 24 LTS
         uses: actions/setup-node@v4
         with:
-          node-version: '20'
+          node-version: '24'
           cache: 'npm'
           cache-dependency-path: server/package-lock.json
 
@@ -32,12 +62,51 @@ jobs:
         working-directory: ./server
         run: npm ci
 
-      - name: Run Automated Test Suite
+      - name: Audit Production Backend Dependencies
+        working-directory: ./server
+        run: npm audit --omit=dev --audit-level=high
+
+      - name: Run Backend Test Suite
         working-directory: ./server
         env:
           NODE_ENV: test
-          PORT: 5050
           MONGO_URI: mongodb://127.0.0.1:27017/vanishlink_test
-          JWT_SECRET: VanishLink2025SecureKey!@$%^&*()_.+
+          JWT_SECRET: ci-ephemeral-jwt-secret-key-min-32-chars
+          ADMIN_SECURITY_KEY: ci-ephemeral-admin-key
         run: npm test
 
+  e2e-browser:
+    name: Full-Stack Playwright E2E Suite
+    needs: [lint-build-frontend, backend-tests]
+    runs-on: ubuntu-latest
+    services:
+      mongodb:
+        image: mongo:7.0
+        ports:
+          - 27017:27017
+
+    steps:
+      - name: Checkout Code
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js 24 LTS
+        uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+          cache: 'npm'
+          cache-dependency-path: package-lock.json
+
+      - name: Install Root & Server Dependencies
+        run: |
+          npm ci
+          npm --prefix server ci
+
+      - name: Install Playwright Chromium Browser
+        run: npx playwright install --with-deps chromium
+
+      - name: Run Playwright E2E Tests
+        env:
+          E2E_MONGO_URI: mongodb://127.0.0.1:27017/vanishlink_e2e
+          E2E_JWT_SECRET: ci-e2e-jwt-secret-key-minimum-32-chars
+          E2E_ADMIN_KEY: ci-e2e-admin-security-key
+        run: npm run test:e2e

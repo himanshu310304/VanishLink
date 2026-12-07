@@ -8,25 +8,43 @@ import {
   Eye,
   Tag,
   User,
-  AlertCircle,
 } from 'lucide-react';
 import toast from 'react-hot-toast';
 import api from '../../services/api';
+
+function toLocalDateTimeInputValue(isoString) {
+  if (!isoString) return '';
+  const date = new Date(isoString);
+  if (Number.isNaN(date.getTime())) return '';
+  const pad = (n) => String(n).padStart(2, '0');
+  const year = date.getFullYear();
+  const month = pad(date.getMonth() + 1);
+  const day = pad(date.getDate());
+  const hours = pad(date.getHours());
+  const minutes = pad(date.getMinutes());
+  return `${year}-${month}-${day}T${hours}:${minutes}`;
+}
 
 export const EditLinkForm = ({ link, onSuccess }) => {
   const [loading, setLoading] = useState(false);
   const [activeTab, setActiveTab] = useState('basic');
 
+  const initiallyHasPassword = Boolean(link.hasPassword || link.password);
+
   const [form, setForm] = useState({
     title: link.title || '',
+    metaDescription: link.metaDescription || '',
     targetUrl: link.targetUrl || '',
     creatorName: link.creatorName || '',
-    password: link.password || '',
-    isOneTime: link.isOneTime || false,
+    password: '',
+    clearPassword: false,
+    isOneTime: Boolean(link.isOneTime),
     maxClicks: link.maxClicks || 0,
-    expiresAt: link.expiresAt ? link.expiresAt.slice(0, 16) : '',
-    showPreview: link.showPreview || false,
+    expiresAt: toLocalDateTimeInputValue(link.expiresAt),
+    scheduleStart: toLocalDateTimeInputValue(link.scheduleStart),
+    showPreview: Boolean(link.showPreview),
     collection: link.collection || 'General',
+    visibility: link.visibility === 'private' ? 'private' : 'public',
   });
 
   const handleSubmit = async (e) => {
@@ -42,11 +60,7 @@ export const EditLinkForm = ({ link, onSuccess }) => {
       return;
     }
 
-    if (
-      form.targetUrl &&
-      !form.targetUrl.startsWith('http://') &&
-      !form.targetUrl.startsWith('https://')
-    ) {
+    if (!/^https?:\/\//i.test(form.targetUrl.trim())) {
       toast.error('URL must start with http:// or https://');
       return;
     }
@@ -55,18 +69,25 @@ export const EditLinkForm = ({ link, onSuccess }) => {
 
     try {
       const payload = {
-        title: form.title,
-        targetUrl: form.targetUrl,
-        creatorName: form.creatorName || undefined,
-        password: form.password || undefined,
+        title: form.title.trim(),
+        metaDescription: form.metaDescription.trim() || null,
+        targetUrl: form.targetUrl.trim(),
+        creatorName: form.creatorName.trim() || undefined,
         isOneTime: form.isOneTime,
-        maxClicks: form.isOneTime ? 1 : form.maxClicks,
-        expiresAt: form.expiresAt || undefined,
+        maxClicks: form.isOneTime ? 1 : Number(form.maxClicks) || 0,
+        expiresAt: form.expiresAt ? new Date(form.expiresAt).toISOString() : null,
+        scheduleStart: form.scheduleStart ? new Date(form.scheduleStart).toISOString() : null,
         showPreview: form.showPreview,
         collection: form.collection,
+        visibility: form.visibility,
       };
 
-      // Strip undefined
+      if (form.clearPassword) {
+        payload.clearPassword = true;
+      } else if (form.password.trim()) {
+        payload.password = form.password.trim();
+      }
+
       Object.keys(payload).forEach((key) => {
         if (payload[key] === undefined) delete payload[key];
       });
@@ -90,10 +111,13 @@ export const EditLinkForm = ({ link, onSuccess }) => {
   return (
     <div className="space-y-4">
       {/* Tabs */}
-      <div className="flex border-b border-slate-200 dark:border-slate-800 mb-4">
+      <div className="flex border-b border-slate-200 dark:border-slate-800 mb-4" role="tablist">
         {['basic', 'security', 'advanced'].map((tab) => (
           <button
             key={tab}
+            type="button"
+            role="tab"
+            aria-selected={activeTab === tab}
             onClick={() => setActiveTab(tab)}
             className={`px-4 py-2 text-sm font-medium capitalize transition-colors ${
               activeTab === tab
@@ -107,7 +131,6 @@ export const EditLinkForm = ({ link, onSuccess }) => {
       </div>
 
       <form onSubmit={handleSubmit} className="space-y-4">
-        {/* BASIC TAB */}
         {activeTab === 'basic' && (
           <div className="space-y-4 animate-in fade-in slide-in-from-left-4">
             <Input
@@ -127,6 +150,13 @@ export const EditLinkForm = ({ link, onSuccess }) => {
             />
 
             <Input
+              label="Description (Optional)"
+              placeholder="Optional summary for preview / directory"
+              value={form.metaDescription}
+              onChange={(e) => setForm({ ...form, metaDescription: e.target.value })}
+            />
+
+            <Input
               label="Creator Name (Optional)"
               placeholder="Your name or team"
               value={form.creatorName}
@@ -134,46 +164,83 @@ export const EditLinkForm = ({ link, onSuccess }) => {
               icon={<User className="w-4 h-4" />}
             />
 
-            <div className="relative">
-              <label className="block text-xs font-medium text-slate-600 dark:text-slate-400 mb-1.5 uppercase tracking-wider">
-                Collection
-              </label>
+            <div className="grid grid-cols-2 gap-3">
               <div className="relative">
-                <Tag className="absolute left-3 top-1/2 -translate-y-1/2 w-4 h-4 text-slate-500" />
+                <label className="block text-xs font-medium text-slate-600 dark:text-slate-400 mb-1.5 uppercase tracking-wider">
+                  Collection
+                </label>
+                <div className="relative">
+                  <Tag className="absolute left-3 top-1/2 -translate-y-1/2 w-4 h-4 text-slate-500" />
+                  <select
+                    className="w-full bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-lg px-10 py-2.5 text-slate-800 dark:text-slate-200 focus:outline-none focus:border-emerald-500 appearance-none"
+                    value={form.collection}
+                    onChange={(e) =>
+                      setForm({ ...form, collection: e.target.value })
+                    }
+                  >
+                    <option value="General">General</option>
+                    <option value="Intel">Intel</option>
+                    <option value="Personal">Personal</option>
+                  </select>
+                </div>
+              </div>
+
+              <div>
+                <label className="block text-xs font-medium text-slate-600 dark:text-slate-400 mb-1.5 uppercase tracking-wider">
+                  Visibility
+                </label>
                 <select
-                  className="w-full bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-lg px-10 py-2.5 text-slate-800 dark:text-slate-200 focus:outline-none focus:border-emerald-500 appearance-none"
-                  value={form.collection}
+                  className="w-full bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-lg px-3 py-2.5 text-slate-800 dark:text-slate-200 focus:outline-none focus:border-emerald-500"
+                  value={form.visibility}
                   onChange={(e) =>
-                    setForm({ ...form, collection: e.target.value })
+                    setForm({ ...form, visibility: e.target.value })
                   }
                 >
-                  <option value="General">General</option>
-                  <option value="Intel">Intel</option>
-                  <option value="Personal">Personal</option>
+                  <option value="public">Public</option>
+                  <option value="private">Private</option>
                 </select>
               </div>
             </div>
           </div>
         )}
 
-        {/* SECURITY TAB */}
         {activeTab === 'security' && (
           <div className="space-y-4 animate-in fade-in slide-in-from-right-4">
-            <Input
-              label="Password Protection"
-              type="password"
-              placeholder="Leave empty for public access"
-              value={form.password}
-              onChange={(e) => setForm({ ...form, password: e.target.value })}
-              icon={<Lock className="w-4 h-4" />}
-            />
+            <div className="space-y-2">
+              <Input
+                label={initiallyHasPassword ? 'Set New Password (Leave blank to keep existing)' : 'Password Protection'}
+                type="password"
+                placeholder={initiallyHasPassword ? '•••••••• (unchanged unless entered)' : 'Leave empty for open access'}
+                value={form.password}
+                disabled={form.clearPassword}
+                onChange={(e) => setForm({ ...form, password: e.target.value })}
+                icon={<Lock className="w-4 h-4" />}
+              />
+
+              {initiallyHasPassword && (
+                <label className="flex items-center gap-2 text-xs text-slate-600 dark:text-slate-400 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    className="accent-red-500 w-3.5 h-3.5"
+                    checked={form.clearPassword}
+                    onChange={(e) =>
+                      setForm({
+                        ...form,
+                        clearPassword: e.target.checked,
+                        password: e.target.checked ? '' : form.password,
+                      })
+                    }
+                  />
+                  Remove existing password protection
+                </label>
+              )}
+            </div>
 
             <div className="p-4 bg-white dark:bg-slate-900/50 border border-slate-200 dark:border-slate-800 rounded-lg space-y-4">
               <h4 className="text-sm font-medium text-slate-900 dark:text-white flex items-center gap-2">
                 <Flame className="w-4 h-4 text-orange-500" /> Destruction Rules
               </h4>
 
-              {/* One-time toggle */}
               <div className="flex items-center justify-between">
                 <span className="text-sm text-slate-600 dark:text-slate-400">
                   Burn after reading (1 view)
@@ -192,7 +259,6 @@ export const EditLinkForm = ({ link, onSuccess }) => {
                 />
               </div>
 
-              {/* Multi-use limit */}
               {!form.isOneTime && (
                 <div className="space-y-2">
                   <label className="text-xs text-slate-500 uppercase">
@@ -200,18 +266,36 @@ export const EditLinkForm = ({ link, onSuccess }) => {
                   </label>
                   <input
                     type="number"
+                    min="0"
                     className="w-full bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded px-3 py-2 text-slate-900 dark:text-white text-sm"
                     placeholder="e.g. 5 (0 for unlimited)"
                     value={form.maxClicks}
                     onChange={(e) =>
                       setForm({
                         ...form,
-                        maxClicks: parseInt(e.target.value, 10) || 0,
+                        maxClicks: Math.max(0, parseInt(e.target.value, 10) || 0),
                       })
                     }
                   />
                 </div>
               )}
+
+              <div className="space-y-2">
+                <label className="text-xs text-slate-500 uppercase">
+                  Scheduled Start Time
+                </label>
+                <div className="relative">
+                  <Clock className="absolute left-3 top-1/2 -translate-y-1/2 w-4 h-4 text-slate-500" />
+                  <input
+                    type="datetime-local"
+                    className="w-full bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded px-10 py-2 text-slate-900 dark:text-white text-sm [&::-webkit-calendar-picker-indicator]:invert"
+                    value={form.scheduleStart}
+                    onChange={(e) =>
+                      setForm({ ...form, scheduleStart: e.target.value })
+                    }
+                  />
+                </div>
+              </div>
 
               <div className="space-y-2">
                 <label className="text-xs text-slate-500 uppercase">
@@ -233,14 +317,16 @@ export const EditLinkForm = ({ link, onSuccess }) => {
           </div>
         )}
 
-        {/* ADVANCED TAB */}
         {activeTab === 'advanced' && (
           <div className="space-y-4 animate-in fade-in slide-in-from-right-4">
-            <div
-              className="p-4 border border-slate-200 dark:border-slate-800 rounded-lg flex items-start gap-3 bg-white dark:bg-slate-900/30 hover:border-emerald-500/50 transition-colors cursor-pointer"
+            <button
+              type="button"
+              role="switch"
+              aria-checked={form.showPreview}
               onClick={() =>
                 setForm({ ...form, showPreview: !form.showPreview })
               }
+              className="w-full text-left p-4 border border-slate-200 dark:border-slate-800 rounded-lg flex items-start gap-3 bg-white dark:bg-slate-900/30 hover:border-emerald-500/50 transition-colors cursor-pointer"
             >
               <div
                 className={`mt-1 w-5 h-5 rounded border flex items-center justify-center ${
@@ -262,7 +348,7 @@ export const EditLinkForm = ({ link, onSuccess }) => {
                   redirecting.
                 </p>
               </div>
-            </div>
+            </button>
           </div>
         )}
 

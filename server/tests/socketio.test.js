@@ -1,35 +1,55 @@
 // server/tests/socketio.test.js
 const ioClient = require('socket.io-client');
-const http = require('http');
 const mongoose = require('mongoose');
 const request = require('supertest');
-const jwt = require('jsonwebtoken');
 
 const MONGO_URI = process.env.MONGO_URI || 'mongodb://127.0.0.1:27017/vanishlink_test';
-const JWT_SECRET = process.env.JWT_SECRET || 'VanishLink2025SecureKey!@$%^&*()_.+';
 
-let serverModule;
 let app;
 let server;
 let Link;
-let port;
+let User;
+let signToken;
 let socketServerUrl;
+let regularUser;
+let regularToken;
+let adminUser;
+let adminToken;
 
-beforeAll((done) => {
+beforeAll(async () => {
   process.env.NODE_ENV = 'test';
   process.env.MONGO_URI = MONGO_URI;
 
-  serverModule = require('../index');
+  if (mongoose.connection.readyState === 0) {
+    await mongoose.connect(MONGO_URI);
+  }
+
+  const serverModule = require('../index');
   app = serverModule.app;
   server = serverModule.server;
   Link = require('../models/Link');
+  User = require('../models/User');
+  ({ signToken } = require('../routes/authRoutes'));
 
-  // Listen on ephemeral port for tests
-  server.listen(0, () => {
-    port = server.address().port;
-    socketServerUrl = `http://localhost:${port}`;
-    done();
+  regularUser = await User.create({
+    name: 'Socket Regular',
+    email: `sock-user-${Date.now()}@test.com`,
+    password: 'Password123',
+    role: 'user',
   });
+  adminUser = await User.create({
+    name: 'Socket Admin',
+    email: `sock-admin-${Date.now()}@test.com`,
+    password: 'Password123',
+    role: 'admin',
+  });
+
+  regularToken = signToken(regularUser);
+  adminToken = signToken(adminUser);
+
+  await new Promise((resolve) => server.listen(0, resolve));
+  const port = server.address().port;
+  socketServerUrl = `http://localhost:${port}`;
 });
 
 afterAll(async () => {
@@ -41,106 +61,121 @@ afterAll(async () => {
   }
 });
 
-describe('Phase 3 - Real-Time Socket.IO Tests', () => {
-  test('Socket client connects successfully to server', (done) => {
+describe('Phase 3 - Authenticated Real-Time Socket.IO Tests', () => {
+  test('Unauthenticated Socket.IO connection is rejected during handshake', (done) => {
     const client = ioClient(socketServerUrl, {
+      transports: ['websocket'],
+      forceNew: true,
+    });
+
+    client.on('connect_error', (err) => {
+      expect(err.message).toMatch(/authentication required|invalid token/i);
+      client.close();
+      done();
+    });
+
+    client.on('connect', () => {
+      client.close();
+      done(new Error('Unauthenticated client should not connect'));
+    });
+  });
+
+  test('Authenticated admin receives admin_new_click event while non-admin does NOT', async () => {
+    const adminClient = ioClient(socketServerUrl, {
+      auth: { token: adminToken },
+      transports: ['websocket'],
+      forceNew: true,
+    });
+    const nonAdminClient = ioClient(socketServerUrl, {
+      auth: { token: regularToken },
+      transports: ['websocket'],
+      forceNew: true,
+    });
+
+    await Promise.all([
+      new Promise((resolve) => adminClient.on('connect', resolve)),
+      new Promise((resolve) => nonAdminClient.on('connect', resolve)),
+    ]);
+
+    let nonAdminReceived = false;
+    nonAdminClient.on('admin_new_click', () => {
+      nonAdminReceived = true;
+    });
+
+    const slug = `socket-admin-${Date.now()}`;
+    await Link.create({
+      title: 'Socket Admin Test',
+      slug,
+      targetUrl: 'https://example.com/socket-admin',
+      clicks: 0,
+      status: 'active',
+      showPreview: false,
+    });
+
+    const adminEventPromise = new Promise((resolve) => {
+      adminClient.once('admin_new_click', resolve);
+    });
+
+    await request(app).get(`/r/${slug}`);
+    const data = await adminEventPromise;
+    await new Promise((r) => setTimeout(r, 100));
+
+    expect(data.slug).toBe(slug);
+    expect(data.clicks).toBe(1);
+    expect(nonAdminReceived).toBe(false);
+
+    adminClient.disconnect();
+    nonAdminClient.disconnect();
+  });
+
+  test('user_new_click event is delivered to link owner room', async () => {
+    const client = ioClient(socketServerUrl, {
+      auth: { token: regularToken },
+      transports: ['websocket'],
+      forceNew: true,
+    });
+
+    await new Promise((resolve) => client.on('connect', resolve));
+
+    const slug = `socket-user-${Date.now()}`;
+    await Link.create({
+      title: 'Socket User Room Test',
+      slug,
+      targetUrl: 'https://example.com/socket-user',
+      clicks: 0,
+      createdBy: regularUser._id,
+      status: 'active',
+      showPreview: false,
+    });
+
+    const userEventPromise = new Promise((resolve) => {
+      client.once('user_new_click', resolve);
+    });
+
+    await request(app).get(`/r/${slug}`);
+    const data = await userEventPromise;
+
+    expect(data.slug).toBe(slug);
+    expect(data.clicks).toBe(1);
+
+    client.disconnect();
+  });
+
+  test('Authenticated user attempting to join another user room receives auth_error', (done) => {
+    const client = ioClient(socketServerUrl, {
+      auth: { token: regularToken },
       transports: ['websocket'],
       forceNew: true,
     });
 
     client.on('connect', () => {
-      expect(client.connected).toBe(true);
+      client.emit('join-user-room', { userId: adminUser._id.toString() });
+    });
+
+    client.on('auth_error', (data) => {
+      expect(data.message).toMatch(/forbidden|authentication/i);
       client.disconnect();
       done();
-    });
-  });
-
-  test('admin_new_click event is broadcast on link access', (done) => {
-    const client = ioClient(socketServerUrl, {
-      transports: ['websocket'],
-      forceNew: true,
-    });
-
-    client.on('connect', async () => {
-      const slug = `socket-admin-${Date.now()}`;
-      await Link.create({
-        title: 'Socket Admin Test',
-        slug,
-        targetUrl: 'https://example.com/socket-admin',
-        clicks: 0,
-        status: 'active',
-        showPreview: false,
-      });
-
-      client.on('admin_new_click', (data) => {
-        expect(data.slug).toBe(slug);
-        expect(data.clicks).toBe(1);
-        client.disconnect();
-        done();
-      });
-
-      // Trigger link click
-      await request(app).get(`/r/${slug}`);
-    });
-  });
-
-  test('user_new_click event is received by authorized subscriber with valid JWT token', (done) => {
-    const targetUserId = new mongoose.Types.ObjectId();
-    const validToken = jwt.sign(
-      { sub: targetUserId.toString(), email: 'valid@example.com', role: 'user' },
-      JWT_SECRET,
-      { expiresIn: '1h' }
-    );
-
-    const client = ioClient(socketServerUrl, {
-      transports: ['websocket'],
-      forceNew: true,
-    });
-
-    client.on('connect', async () => {
-      // Join user room with valid credentials
-      client.emit('join-user-room', { userId: targetUserId.toString(), token: validToken });
-
-      const slug = `socket-user-${Date.now()}`;
-      await Link.create({
-        title: 'Socket User Room Test',
-        slug,
-        targetUrl: 'https://example.com/socket-user',
-        clicks: 0,
-        createdBy: targetUserId,
-        status: 'active',
-        showPreview: false,
-      });
-
-      client.on('user_new_click', (data) => {
-        expect(data.slug).toBe(slug);
-        expect(data.clicks).toBe(1);
-        client.disconnect();
-        done();
-      });
-
-      setTimeout(async () => {
-        await request(app).get(`/r/${slug}`);
-      }, 50);
-    });
-  });
-
-  test('Security Hardening: Unauthorized client attempting to join arbitrary user room is rejected with auth_error', (done) => {
-    const victimUserId = new mongoose.Types.ObjectId();
-    const attackerClient = ioClient(socketServerUrl, {
-      transports: ['websocket'],
-      forceNew: true,
-    });
-
-    attackerClient.on('connect', async () => {
-      // Attacker attempts to join victim room with NO token
-      attackerClient.emit('join-user-room', victimUserId.toString());
-
-      attackerClient.on('auth_error', (data) => {
-        expect(data.message).toMatch(/Authentication required/i);
-        attackerClient.disconnect();
-        done();
-      });
     });
   });
 });
